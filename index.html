@@ -1,0 +1,1885 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>마음퇴근 Mind Clock-Out · 감정노동자를 위한 멀티모달 정서전환 AI</title>
+<meta name="description" content="웹캠 표정 인식과 Gemini를 결합해 표면연기(surface acting)를 탐지하고 정서 전환을 돕는 감성컴퓨팅 기말 프로젝트" />
+<!--
+  ============================================================
+  마음퇴근 (Mind Clock-Out)  v1.4
+  2026-2 한신대학교 감성컴퓨팅 기말 대체과제 / 담당 오석희 교수
+  제작 : 이도엽
+  ------------------------------------------------------------
+  외부 의존성 정책
+    - 폰트 CDN 사용 안 함(시스템 폰트 스택만). 오프라인/저속망에서
+      FOUT·레이아웃 시프트가 생기는 게 싫어서 webfont는 뺐다.
+    - 차트 라이브러리(Chart.js) 미사용. 장부 느낌의 눈금/잉크선을
+      직접 그리려면 Canvas 2D를 쓰는 편이 오히려 코드가 짧았다.
+    - 결과적으로 런타임 외부 요청은 (1) MediaPipe wasm (2) Gemini API
+      두 개뿐. 네트워크가 막히면 둘 다 자동으로 대체 경로로 내려간다.
+  ============================================================
+-->
+<style>
+/* ---------- 0. 토큰 ---------- */
+:root{
+  --paper:#F2EEE4;        /* 바탕 - 누런 갱지 */
+  --sheet:#FBF8F1;        /* 기록지 */
+  --sheet-2:#F6F1E6;
+  --ink:#231F1A;          /* 본문 먹색 */
+  --ink-2:#6B6356;        /* 보조 */
+  --ink-3:#9A9183;        /* 흐린 주석 */
+  --rule:#DBD2C0;         /* 괘선 */
+  --rule-2:#C6BBA4;
+  --stamp:#B14A28;        /* 도장 주색(테라코타) */
+  --stamp-soft:#E8C9BB;
+  --sage:#5B7A58;         /* 긍정/안정 */
+  --indigo:#3B5878;       /* 각성 */
+  --amber:#A9792A;        /* 주의 */
+  --grid:#E4DCC9;
+  --r:3px;
+  --mono:"D2Coding","Noto Sans Mono CJK KR","Nanum Gothic Coding",
+         "Menlo","Consolas",monospace;
+  --sans:"Pretendard","Noto Sans KR","Apple SD Gothic Neo",
+         "Malgun Gothic","Noto Sans CJK KR",sans-serif;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font-family:var(--sans); font-size:15px; line-height:1.72;
+  letter-spacing:-.01em;
+  /* 종이 결: 반복 그라디언트 2겹으로 아주 옅은 섬유질 표현 */
+  background-image:
+    repeating-linear-gradient(0deg,rgba(0,0,0,.013) 0 1px,transparent 1px 3px),
+    repeating-linear-gradient(90deg,rgba(0,0,0,.009) 0 1px,transparent 1px 4px);
+}
+button,input,textarea,select{font-family:inherit;font-size:inherit;color:inherit}
+button{cursor:pointer;background:none;border:none;padding:0}
+
+/* ---------- 1. 전표형 헤더 ---------- */
+.punch{
+  background:var(--ink); color:#EDE7DA;
+  border-bottom:3px double var(--stamp);
+}
+.punch-in{
+  max-width:1180px;margin:0 auto;padding:18px 26px 16px;
+  display:flex;gap:26px;align-items:flex-end;flex-wrap:wrap;
+}
+.punch h1{
+  margin:0;font-size:27px;font-weight:800;letter-spacing:-.03em;line-height:1.1;
+}
+.punch h1 small{
+  display:block;font-size:10.5px;font-weight:600;letter-spacing:.34em;
+  color:var(--stamp-soft);margin-bottom:7px;
+}
+.punch .sub{
+  font-size:12.5px;color:#A79C8A;margin:7px 0 0;max-width:470px;line-height:1.6;
+}
+.punch-meta{
+  margin-left:auto;font-family:var(--mono);font-size:11px;color:#908674;
+  text-align:right;line-height:1.95;border-left:1px solid #3B342B;padding-left:20px;
+}
+.punch-meta b{color:#D8CEBB;font-weight:600}
+
+/* 상단 제어 띠 */
+.rail{
+  background:var(--sheet-2);border-bottom:1px solid var(--rule-2);
+}
+.rail-in{
+  max-width:1180px;margin:0 auto;padding:9px 26px;
+  display:flex;gap:11px;align-items:center;flex-wrap:wrap;
+  font-size:12.5px;
+}
+.rail label{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--ink-2)}
+.key-in{
+  width:232px;padding:5px 9px;border:1px solid var(--rule-2);background:#fff;
+  border-radius:var(--r);font-family:var(--mono);font-size:12px;
+}
+.key-in:focus{outline:2px solid var(--stamp-soft);outline-offset:1px}
+.btn{
+  padding:5px 13px;border:1px solid var(--ink);border-radius:var(--r);
+  background:var(--sheet);font-size:12.5px;font-weight:600;
+  transition:background .13s,color .13s,transform .08s;
+}
+.btn:hover{background:var(--ink);color:var(--sheet)}
+.btn:active{transform:translateY(1px)}
+.btn.sm{padding:3px 9px;font-size:11.5px}
+.btn.warm{border-color:var(--stamp);color:var(--stamp)}
+.btn.warm:hover{background:var(--stamp);color:#fff}
+.btn.solid{background:var(--ink);color:var(--sheet)}
+.btn.solid:hover{background:var(--stamp);border-color:var(--stamp)}
+.btn[disabled]{opacity:.38;pointer-events:none}
+.chip{
+  font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;
+  padding:3px 9px;border-radius:999px;border:1px solid var(--rule-2);
+  background:#fff;color:var(--ink-2);white-space:nowrap;
+}
+.chip.on{border-color:var(--sage);color:var(--sage);background:#F0F4EF}
+.chip.off{border-color:var(--ink-3);color:var(--ink-3)}
+.chip.hot{border-color:var(--stamp);color:var(--stamp);background:#FBF0EB}
+.spacer{flex:1 1 auto}
+
+/* ---------- 2. 본문 ---------- */
+main{max-width:1180px;margin:0 auto;padding:0 26px 90px}
+
+/* 섹션 = 장부 한 줄. 왼쪽 레일에 번호, 오른쪽에 내용 */
+section{
+  display:grid;grid-template-columns:62px 1fr;gap:0;
+  border-bottom:1px solid var(--rule);
+}
+.no{
+  padding:26px 0 0;border-right:1px solid var(--rule);
+  font-family:var(--mono);font-size:11px;color:var(--ink-3);
+  letter-spacing:.06em;position:relative;
+}
+.no span{
+  display:block;writing-mode:vertical-rl;margin-top:9px;
+  letter-spacing:.3em;font-size:9.5px;color:var(--ink-3);
+}
+.no::after{
+  content:"";position:absolute;right:-4px;top:30px;
+  width:7px;height:7px;border-radius:50%;background:var(--stamp);
+}
+.body{padding:24px 0 30px 26px;min-width:0}
+h2{
+  margin:0 0 3px;font-size:19px;font-weight:800;letter-spacing:-.03em;
+  display:flex;align-items:baseline;gap:11px;flex-wrap:wrap;
+}
+h2 em{
+  font-style:normal;font-family:var(--mono);font-size:10px;font-weight:500;
+  letter-spacing:.2em;color:var(--ink-3);text-transform:uppercase;
+}
+.lead{margin:0 0 18px;font-size:13px;color:var(--ink-2);max-width:760px}
+
+/* 2단 분할 */
+.split{display:grid;gap:22px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.split.wide-l{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.split.wide-r{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
+@media(max-width:900px){.split,.split.wide-l,.split.wide-r{grid-template-columns:1fr}}
+
+/* 기록지 블록 */
+.sheet{
+  background:var(--sheet);border:1px solid var(--rule);border-radius:var(--r);
+  padding:15px 17px;
+}
+.sheet.flat{background:transparent;border-style:dashed}
+.cap{
+  font-family:var(--mono);font-size:9.5px;letter-spacing:.21em;color:var(--ink-3);
+  text-transform:uppercase;margin:0 0 9px;display:flex;align-items:center;gap:8px;
+}
+.cap::after{content:"";flex:1;height:1px;background:var(--rule)}
+
+/* ---------- 3. 카메라 ---------- */
+.cam-wrap{position:relative;background:#17140F;border:1px solid var(--ink);
+  border-radius:var(--r);overflow:hidden;aspect-ratio:4/3}
+.cam-wrap video,.cam-wrap canvas{position:absolute;inset:0;width:100%;height:100%}
+.cam-wrap video{object-fit:cover;transform:scaleX(-1)}
+#overlay{z-index:2}
+.cam-hud{
+  position:absolute;z-index:3;left:0;right:0;top:0;
+  display:flex;justify-content:space-between;padding:8px 10px;
+  font-family:var(--mono);font-size:10px;color:#D9CFBB;
+  text-shadow:0 1px 3px #000;pointer-events:none;
+}
+.cam-foot{
+  position:absolute;z-index:3;left:0;right:0;bottom:0;
+  background:linear-gradient(transparent,rgba(16,13,9,.92) 42%);
+  padding:26px 12px 11px;display:flex;align-items:flex-end;gap:12px;
+}
+.cam-foot .big{font-size:21px;font-weight:800;color:#F4EDDE;letter-spacing:-.02em;line-height:1.15}
+.cam-foot .pct{margin-left:auto;text-align:right;font-family:var(--mono);color:#E5D9C2}
+.cam-foot .pct b{display:block;font-size:19px;color:#fff;font-weight:700}
+.cam-foot .pct i{font-style:normal;font-size:9px;letter-spacing:.17em;color:#9D9281}
+.cam-note{
+  position:absolute;inset:0;z-index:4;display:none;place-items:center;text-align:center;
+  background:rgba(23,20,15,.9);color:#E3D9C6;font-size:12.5px;padding:28px;line-height:1.8;
+}
+.cam-note.show{display:grid}
+
+/* 프리셋 */
+.presets{display:flex;gap:6px;flex-wrap:wrap;margin-top:11px}
+.preset{
+  padding:6px 11px;border:1px solid var(--rule-2);border-radius:var(--r);
+  background:#fff;font-size:12px;font-weight:600;color:var(--ink-2);
+}
+.preset:hover{border-color:var(--ink);color:var(--ink)}
+.preset[aria-pressed="true"]{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+
+/* ---------- 4. 막대 ---------- */
+.bars{display:flex;flex-direction:column;gap:7px}
+.bar-row{display:grid;grid-template-columns:76px 1fr 40px;align-items:center;gap:10px;font-size:12.5px}
+.bar-row .nm{font-weight:600;white-space:nowrap}
+.track{height:9px;background:var(--grid);border-radius:1px;overflow:hidden;position:relative}
+.fill{height:100%;background:var(--ink-2);transition:width .22s ease-out}
+.bar-row .vl{font-family:var(--mono);font-size:11px;text-align:right;color:var(--ink-2)}
+.bar-row.top .nm{color:var(--stamp)}
+.bar-row.top .fill{background:var(--stamp)}
+.bar-row.top .vl{color:var(--stamp);font-weight:700}
+
+/* blendshape 원시값 표 */
+.raw{
+  font-family:var(--mono);font-size:11px;border-collapse:collapse;width:100%;margin-top:4px;
+}
+.raw td{padding:3px 5px;border-bottom:1px dotted var(--rule)}
+.raw td:first-child{color:var(--ink-2)}
+.raw td:last-child{text-align:right;font-weight:600}
+.raw tr.hi td:last-child{color:var(--stamp)}
+
+/* ---------- 5. 정서 평면 ---------- */
+.plane-box{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+#plane{border:1px solid var(--rule-2);background:#FFFDF8;border-radius:var(--r);
+  width:286px;height:286px;flex:0 0 auto}
+.readout{flex:1 1 190px;min-width:180px}
+.quad{
+  border:2px solid var(--ink);border-radius:var(--r);padding:11px 13px;background:var(--sheet);
+  margin-bottom:12px;
+}
+.quad .q-lab{font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;color:var(--ink-3)}
+.quad .q-val{font-size:17px;font-weight:800;letter-spacing:-.02em;margin-top:2px}
+.meter{margin-bottom:11px}
+.meter .mt{display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-2);margin-bottom:4px}
+.meter .mt b{font-family:var(--mono);color:var(--ink);font-size:12px}
+.mbar{height:7px;background:var(--grid);position:relative;border-radius:1px}
+.mbar i{position:absolute;top:-3px;width:3px;height:13px;background:var(--ink);transition:left .22s}
+.mbar::before{content:"";position:absolute;left:50%;top:-2px;width:1px;height:11px;background:var(--rule-2)}
+.prog{height:7px;background:var(--grid);border-radius:1px;overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--stamp);transition:width .1s linear}
+
+/* ---------- 6. 표면연기 지수 ---------- */
+.sai{border:1px solid var(--rule);border-radius:var(--r);overflow:hidden}
+.sai-top{padding:14px 16px;background:var(--sheet);display:flex;gap:16px;align-items:center}
+.sai-dial{flex:0 0 auto}
+.sai-txt{min-width:0}
+.sai-txt .st{font-size:15.5px;font-weight:800;letter-spacing:-.02em}
+.sai-txt .sd{font-size:12.5px;color:var(--ink-2);margin-top:3px;line-height:1.6}
+.sai.alert{border-color:var(--stamp)}
+.sai.alert .sai-top{background:#FBF0EB}
+.sai.alert .sai-txt .st{color:var(--stamp)}
+.sai-grid{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--rule)}
+.sai-grid div{padding:9px 12px;border-right:1px solid var(--rule)}
+.sai-grid div:last-child{border-right:none}
+.sai-grid .k{font-family:var(--mono);font-size:9px;letter-spacing:.17em;color:var(--ink-3)}
+.sai-grid .v{font-family:var(--mono);font-size:15px;font-weight:700;margin-top:1px}
+
+/* ---------- 7. 대화 ---------- */
+.talk{border:1px solid var(--rule);border-radius:var(--r);background:var(--sheet);
+  display:flex;flex-direction:column;height:430px}
+.talk-head{
+  padding:9px 13px;border-bottom:1px solid var(--rule);display:flex;
+  align-items:center;gap:9px;flex-wrap:wrap;background:var(--sheet-2);
+}
+.talk-head .who{font-size:13px;font-weight:700}
+.log{flex:1;overflow-y:auto;padding:14px 13px;display:flex;flex-direction:column;gap:11px}
+.log::-webkit-scrollbar{width:8px}
+.log::-webkit-scrollbar-thumb{background:var(--rule-2);border-radius:4px}
+.msg{max-width:84%;font-size:13.5px;line-height:1.72}
+.msg .tag{font-family:var(--mono);font-size:9px;letter-spacing:.17em;color:var(--ink-3);margin-bottom:3px}
+.msg .bub{padding:9px 12px;border-radius:var(--r);white-space:pre-wrap;word-break:break-word}
+.msg.ai .bub{background:#fff;border:1px solid var(--rule);border-left:3px solid var(--sage)}
+.msg.me{align-self:flex-end;text-align:right}
+.msg.me .bub{background:var(--ink);color:#F1EADC;text-align:left}
+.msg.me .meta{font-family:var(--mono);font-size:9.5px;color:var(--ink-3);margin-top:3px}
+.msg.sys .bub{background:#FBF0EB;border:1px dashed var(--stamp);color:var(--stamp);font-size:12.5px}
+.typing span{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--ink-3);margin-right:3px;animation:bob .9s infinite}
+.typing span:nth-child(2){animation-delay:.15s}.typing span:nth-child(3){animation-delay:.3s}
+@keyframes bob{0%,60%,100%{transform:translateY(0);opacity:.35}30%{transform:translateY(-4px);opacity:1}}
+.quick{display:flex;gap:5px;flex-wrap:wrap;padding:0 13px 9px}
+.quick button{
+  font-size:11.5px;padding:4px 9px;border:1px dashed var(--rule-2);border-radius:999px;
+  color:var(--ink-2);background:#fff;
+}
+.quick button:hover{border-style:solid;border-color:var(--stamp);color:var(--stamp)}
+.say{display:flex;gap:7px;padding:10px 12px;border-top:1px solid var(--rule);background:var(--sheet-2)}
+.say input{flex:1;padding:8px 11px;border:1px solid var(--rule-2);border-radius:var(--r);background:#fff}
+.say input:focus{outline:2px solid var(--stamp-soft);outline-offset:1px}
+
+/* 지시서 뷰어 */
+.sheetview{
+  font-family:var(--mono);font-size:11px;line-height:1.75;background:#1E1B16;color:#C9BFA9;
+  border-radius:var(--r);padding:13px 14px;max-height:290px;overflow:auto;white-space:pre-wrap;
+  word-break:break-all;
+}
+.sheetview::-webkit-scrollbar{width:8px}
+.sheetview::-webkit-scrollbar-thumb{background:#3B342B;border-radius:4px}
+.sheetview .v{color:#E8B06A}
+.sheetview .c{color:#6E6555}
+.sheetview .k{color:#8FAE86}
+
+/* ---------- 8. 도구 선반 ---------- */
+.shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:9px}
+.tool{
+  text-align:left;border:1px solid var(--rule-2);border-radius:var(--r);background:#fff;
+  padding:10px 12px;transition:border-color .13s,transform .08s,box-shadow .13s;
+}
+.tool:hover{border-color:var(--ink);box-shadow:2px 2px 0 var(--rule-2)}
+.tool:active{transform:translate(1px,1px);box-shadow:none}
+.tool .g{font-family:var(--mono);font-size:8.5px;letter-spacing:.15em;color:var(--stamp)}
+.tool .t{font-size:13.5px;font-weight:700;margin-top:3px;letter-spacing:-.02em}
+.tool .d{font-size:11.5px;color:var(--ink-2);margin-top:2px;line-height:1.55}
+.tool[disabled]{opacity:.45}
+
+/* 호흡 */
+.breath{display:none;margin-top:13px;border:1px solid var(--rule);border-radius:var(--r);
+  background:var(--sheet);padding:17px;text-align:center}
+.breath.show{display:block}
+.orb{width:116px;height:116px;border-radius:50%;margin:5px auto 11px;
+  background:radial-gradient(circle at 36% 33%,#EBD9CB,#C98E6E);
+  transition:transform 1s linear,background 1s linear}
+.breath .ph{font-size:17px;font-weight:800;letter-spacing:-.02em}
+.breath .ct{font-family:var(--mono);font-size:11.5px;color:var(--ink-2);margin-top:3px}
+
+/* ---------- 9. 타임라인 ---------- */
+#timeline{width:100%;height:208px;background:#FFFDF8;border:1px solid var(--rule);border-radius:var(--r)}
+.legend{display:flex;gap:16px;font-size:11.5px;color:var(--ink-2);margin:9px 0 2px;flex-wrap:wrap}
+.legend i{display:inline-block;width:17px;height:0;border-top:2px solid;margin-right:5px;vertical-align:middle}
+
+/* 퇴근 도장 */
+.stampbox{
+  border:1px solid var(--rule);border-radius:var(--r);background:var(--sheet);
+  padding:15px 17px;display:flex;gap:17px;align-items:center;flex-wrap:wrap;
+}
+.seal{
+  flex:0 0 auto;width:104px;height:104px;border:3px double var(--stamp);border-radius:50%;
+  display:grid;place-content:center;text-align:center;color:var(--stamp);
+  transform:rotate(-9deg);opacity:.26;transition:opacity .4s;
+}
+.seal.on{opacity:1}
+.seal .s1{font-size:10px;letter-spacing:.24em;font-family:var(--mono)}
+.seal .s2{font-size:21px;font-weight:800;letter-spacing:-.02em;margin:1px 0}
+.seal .s3{font-family:var(--mono);font-size:9.5px}
+.stamp-txt{flex:1 1 230px;min-width:200px;font-size:13px;line-height:1.75}
+.stamp-txt .hd{font-weight:800;font-size:15px;letter-spacing:-.02em;margin-bottom:4px}
+.delta{font-family:var(--mono);font-size:12px;color:var(--ink-2);margin-top:6px}
+.delta b{color:var(--ink)}
+.delta .up{color:var(--sage)}.delta .dn{color:var(--stamp)}
+
+/* ---------- 10. 푸터 ---------- */
+.ethics{
+  margin-top:30px;border:1px solid var(--rule-2);border-left:4px solid var(--ink);
+  border-radius:var(--r);background:var(--sheet);padding:16px 19px;
+}
+.ethics h3{margin:0 0 7px;font-size:13.5px;font-weight:800;letter-spacing:-.02em}
+.ethics ul{margin:0;padding-left:17px;font-size:12.5px;color:var(--ink-2);line-height:1.85}
+.ethics b{color:var(--ink)}
+footer{
+  max-width:1180px;margin:0 auto;padding:22px 26px 44px;
+  font-family:var(--mono);font-size:10.5px;color:var(--ink-3);
+  border-top:1px solid var(--rule);display:flex;gap:16px;flex-wrap:wrap;
+}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(max-width:760px){
+  section{grid-template-columns:34px 1fr}
+  .body{padding-left:15px}
+  .punch h1{font-size:21px}
+  main{padding:0 14px 60px}
+  .punch-in,.rail-in{padding-left:14px;padding-right:14px}
+}
+</style>
+</head>
+<body>
+
+<!-- ===== 전표형 헤더 ===== -->
+<header class="punch">
+  <div class="punch-in">
+    <div>
+      <h1><small>MIND CLOCK-OUT</small>마음퇴근</h1>
+      <p class="sub">감정노동으로 하루를 보낸 사람이 <b>표정과 속마음의 간격</b>을 눈으로 확인하고,
+         그 간격을 줄인 뒤 퇴근하도록 돕는 멀티모달 정서 인터랙션 AI.</p>
+    </div>
+    <div class="punch-meta">
+      2026-2 한신대학교 <b>감성컴퓨팅</b> 기말 대체과제<br>
+      담당 <b>오석희</b> 교수 · 제작 <b>이도엽</b><br>
+      478 LANDMARKS · 52 BLENDSHAPES · GEMINI 2.5 FLASH
+    </div>
+  </div>
+</header>
+
+<!-- ===== 제어 띠 ===== -->
+<div class="rail">
+  <div class="rail-in">
+    <label for="apikey">GEMINI KEY</label>
+    <input id="apikey" class="key-in" type="password" placeholder="AIza... (브라우저에만 저장)" autocomplete="off" />
+    <button class="btn sm" id="btnKeySave">저장</button>
+    <button class="btn sm" id="btnKeyClear">삭제</button>
+    <span class="chip off" id="chipApi">API 미연결 · 내장 규칙엔진</span>
+    <span class="spacer"></span>
+    <span class="chip on" title="얼굴 영상은 브라우저 메모리에서만 처리됩니다">온디바이스 처리</span>
+    <span class="chip hot">의료·상담 대체 불가</span>
+    <button class="btn sm" id="btnCsv">기록 CSV</button>
+  </div>
+</div>
+
+<main>
+
+<!-- ============ 01 ============ -->
+<section>
+  <div class="no">01<span>SENSING</span></div>
+  <div class="body">
+    <h2>표정 판독 <em>face mesh &amp; baseline</em></h2>
+    <p class="lead">웹캠 프레임에서 478개 얼굴 랜드마크와 52종 Blendshape를 뽑는다.
+       사람마다 무표정의 생김새가 달라서, 먼저 <b>개인 기준선(baseline)</b>을 잡고
+       그 차이값만 감정 계산에 쓴다.</p>
+
+    <div class="split wide-l">
+      <div>
+        <div class="cam-wrap">
+          <video id="video" playsinline muted autoplay></video>
+          <canvas id="overlay"></canvas>
+          <div class="cam-hud">
+            <span id="hudMode">대기 중</span>
+            <span id="hudFps">-- fps</span>
+          </div>
+          <div class="cam-foot">
+            <div>
+              <div class="cap" style="margin:0 0 2px;color:#8E8574">DETECTED STATE</div>
+              <div class="big" id="camEmotion">판독 전</div>
+            </div>
+            <div class="pct"><b id="camPct">--%</b><i>CONFIDENCE</i></div>
+          </div>
+          <div class="cam-note show" id="camNote">
+            카메라를 켜면 실시간 판독이 시작됩니다.<br>
+            카메라 없이 평가하실 경우 <b>시뮬레이션</b>을 눌러 주세요.
+          </div>
+        </div>
+        <div style="display:flex;gap:7px;margin-top:10px;flex-wrap:wrap">
+          <button class="btn solid" id="btnCam">카메라 시작</button>
+          <button class="btn" id="btnSim">시뮬레이션</button>
+          <button class="btn warm" id="btnCal">기준선 보정</button>
+          <button class="btn sm" id="btnMesh">메쉬 표시</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="sheet">
+          <p class="cap">기준선 보정 상태</p>
+          <div id="calState" style="font-size:13px;line-height:1.75">
+            <b>미보정</b> — 무표정 상태로 <b>기준선 보정</b>을 2초간 진행하면
+            개인차를 제거한 Δ값으로 판독합니다.
+          </div>
+          <div class="prog" style="margin-top:10px"><i id="calBar"></i></div>
+        </div>
+
+        <div class="sheet" style="margin-top:12px">
+          <p class="cap">수동 정서 주입 (발표·평가용)</p>
+          <div class="presets" id="presets"></div>
+          <p style="font-size:11.5px;color:var(--ink-3);margin:10px 0 0;line-height:1.6">
+            카메라가 없거나 조명이 나쁜 환경에서도 6종 정서 분기와
+            AI 페르소나 전환을 그대로 검증할 수 있도록 넣은 보조 경로입니다.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 02 ============ -->
+<section>
+  <div class="no">02<span>CLASSIFY</span></div>
+  <div class="body">
+    <h2>6종 정서 확률 <em>softmax over blendshape Δ</em></h2>
+    <p class="lead">Blendshape 차이값에 정서별 가중치를 곱해 점수를 내고 softmax로 확률화한다.
+       왼쪽이 결과, 오른쪽이 그 결과를 만든 원시 입력값이다.</p>
+    <div class="split">
+      <div class="sheet">
+        <p class="cap">6-class probability</p>
+        <div class="bars" id="bars"></div>
+      </div>
+      <div class="sheet">
+        <p class="cap">핵심 blendshape Δ (기준선 대비)</p>
+        <table class="raw" id="rawTable"></table>
+        <p style="font-size:11.5px;color:var(--ink-3);margin:9px 0 0;line-height:1.6">
+          52종 전부가 아니라 판별 기여도가 높은 10종만 노출한다.
+          전체 값은 상단 <b>기록 CSV</b>로 내려받을 수 있다.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 03 ============ -->
+<section>
+  <div class="no">03<span>MAPPING</span></div>
+  <div class="body">
+    <h2>Russell 2차원 정서 평면 <em>valence × arousal</em></h2>
+    <p class="lead">6종 분류는 결국 이산 라벨이라 "조금 나아졌다" 같은 변화를 못 담는다.
+       그래서 Russell(1980)의 원형 모형에 따라 정서가(Valence)와 각성도(Arousal)
+       연속값으로 다시 매핑하고, 최근 궤적을 잔상으로 남긴다.</p>
+    <div class="plane-box">
+      <canvas id="plane" width="572" height="572" aria-label="Valence-Arousal 정서 평면"></canvas>
+      <div class="readout">
+        <div class="quad">
+          <div class="q-lab">CURRENT QUADRANT</div>
+          <div class="q-val" id="quadName">측정 전</div>
+        </div>
+        <div class="meter">
+          <div class="mt"><span>Valence 정서가 (부정↔긍정)</span><b id="vTxt">+0.00</b></div>
+          <div class="mbar"><i id="vPin" style="left:50%"></i></div>
+        </div>
+        <div class="meter">
+          <div class="mt"><span>Arousal 각성도 (이완↔각성)</span><b id="aTxt">+0.00</b></div>
+          <div class="mbar"><i id="aPin" style="left:50%"></i></div>
+        </div>
+        <div class="sheet flat" style="padding:10px 12px">
+          <p style="margin:0;font-size:11.5px;color:var(--ink-2);line-height:1.65">
+            궤적(점선)은 최근 <b>90</b>프레임. 색이 진할수록 최신 좌표다.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 04 ============ -->
+<section>
+  <div class="no">04<span>GAP</span></div>
+  <div class="body">
+    <h2>표면연기 지수 <em>surface acting index</em></h2>
+    <p class="lead">이 프로젝트의 핵심 지표. Hochschild(1983)가 말한 <b>표면연기</b>,
+       즉 느끼는 감정과 드러내는 표정이 어긋난 상태를 수치로 잡는다.
+       표정 Valence와 발화 텍스트 Valence의 <b>부호가 반대</b>이고 그 간격이
+       임계치(0.45)를 넘으면 불일치로 센다.</p>
+
+    <div class="sai" id="saiBox">
+      <div class="sai-top">
+        <canvas class="sai-dial" id="saiDial" width="168" height="168"
+                style="width:84px;height:84px"></canvas>
+        <div class="sai-txt">
+          <div class="st" id="saiTitle">아직 발화 기록이 없습니다</div>
+          <div class="sd" id="saiDesc">대화를 시작하면 표정과 말의 정서 방향을 맞대어 봅니다.</div>
+        </div>
+      </div>
+      <div class="sai-grid">
+        <div><div class="k">SAI</div><div class="v" id="saiPct">0%</div></div>
+        <div><div class="k">INCONGRUENT / TOTAL</div><div class="v" id="saiCnt">0 / 0</div></div>
+        <div><div class="k">MASKED TIME</div><div class="v" id="saiTime">00:00</div></div>
+      </div>
+    </div>
+    <p style="font-size:11.5px;color:var(--ink-3);margin:10px 0 0;line-height:1.65;max-width:760px">
+      ※ 지수가 높다고 "거짓말"이라는 뜻이 아니다. 감정노동 연구에서 표면연기는
+      직무상 요구되는 정상적 대처 전략이며, 다만 누적될수록 소진(burnout)과 상관이 높다는 보고가 있어
+      <b>알아차림을 돕는 용도</b>로만 제시한다.
+    </p>
+  </div>
+</section>
+
+<!-- ============ 05 ============ -->
+<section>
+  <div class="no">05<span>DIALOGUE</span></div>
+  <div class="body">
+    <h2>정서 반응형 대화 <em>dynamic persona injection</em></h2>
+    <p class="lead">같은 문장이라도 표정이 다르면 다른 답이 나와야 한다.
+       매 요청마다 현재 정서 좌표·6종 확률·불일치 여부를 System Prompt에 끼워 넣어
+       AI의 말투(위로형 / 활력형 / 코칭형 / 직면형)를 바꾼다.
+       오른쪽은 지금 이 순간 실제로 전송되는 지시서다.</p>
+
+    <div class="split wide-r">
+      <div>
+        <div class="sheetview" id="promptView">지시서 생성 대기…</div>
+        <div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap;align-items:center">
+          <span class="chip" id="chipPersona">페르소나 —</span>
+          <span class="chip" id="chipCong">일치 상태 —</span>
+          <button class="btn sm" id="btnIncong">불일치 시나리오 재현</button>
+        </div>
+      </div>
+
+      <div class="talk">
+        <div class="talk-head">
+          <span class="who">공감 대화</span>
+          <span class="chip" id="chipModel">rule-engine</span>
+          <span class="spacer"></span>
+          <button class="btn sm" id="btnClear">대화 비우기</button>
+        </div>
+        <div class="log" id="log"></div>
+        <div class="quick" id="quick"></div>
+        <form class="say" id="sayForm">
+          <input id="sayInput" placeholder="지금 마음을 그대로 적어 주세요" autocomplete="off" />
+          <button class="btn solid" type="submit">보내기</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 06 ============ -->
+<section>
+  <div class="no">06<span>REGULATE</span></div>
+  <div class="body">
+    <h2>정서 전환 도구 <em>gross process model</em></h2>
+    <p class="lead">도구를 그냥 나열하지 않고 Gross(1998) 정서조절 과정 모형의
+       네 단계(주의 배치 / 인지 재평가 / 반응 조절 / 상황 수정)에 각각 배치했다.
+       어떤 단계의 개입인지 알고 쓰는 것과 모르고 쓰는 것은 다르다고 봤다.</p>
+    <div class="shelf" id="shelf"></div>
+
+    <div class="breath" id="breathBox">
+      <div class="orb" id="orb"></div>
+      <div class="ph" id="breathPhase">준비</div>
+      <div class="ct" id="breathCount">생리적 한숨 호흡 · 들숨 2회 → 긴 날숨</div>
+      <button class="btn sm" id="btnBreathStop" style="margin-top:11px">중단</button>
+    </div>
+
+    <div class="sheet" id="toolOut" style="margin-top:13px;display:none">
+      <p class="cap" id="toolOutCap">결과</p>
+      <div id="toolOutBody" style="font-size:13.5px;line-height:1.82;white-space:pre-wrap"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 07 ============ -->
+<section>
+  <div class="no">07<span>LOOP</span></div>
+  <div class="body">
+    <h2>교대 기록과 퇴근 도장 <em>affective loop closure</em></h2>
+    <p class="lead">세션 시작부터 지금까지 Valence·Arousal이 어떻게 움직였는지 적는다.
+       개입 전후 차이가 눈에 보여야 정서 순환(Affective Loop)이 닫혔다고 말할 수 있다.</p>
+    <canvas id="timeline" width="2200" height="416"></canvas>
+    <div class="legend">
+      <span><i style="border-color:var(--sage)"></i>Valence 정서가</span>
+      <span><i style="border-color:var(--indigo);border-top-style:dashed"></i>Arousal 각성도</span>
+      <span><i style="border-color:var(--stamp)"></i>개입 시점 (대화·도구)</span>
+      <span class="spacer"></span>
+      <button class="btn sm" id="btnReset">기록 초기화</button>
+    </div>
+
+    <div class="stampbox" style="margin-top:15px">
+      <div class="seal" id="seal">
+        <div class="s1">MIND</div>
+        <div class="s2">퇴근</div>
+        <div class="s3" id="sealTime">--:--</div>
+      </div>
+      <div class="stamp-txt">
+        <div class="hd" id="stampHd">아직 퇴근할 수 없습니다</div>
+        <div id="stampBody" style="color:var(--ink-2)">
+          대화 1회 이상, 전환 도구 1회 이상을 사용하면 그동안의 정서 변화를 계산해
+          오늘의 마음퇴근 여부를 찍어 드립니다.
+        </div>
+        <div class="delta" id="stampDelta"></div>
+        <button class="btn warm sm" id="btnStamp" style="margin-top:11px" disabled>퇴근 도장 찍기</button>
+      </div>
+    </div>
+
+    <div class="ethics">
+      <h3>데이터 처리 및 윤리 고지</h3>
+      <ul>
+        <li><b>얼굴 영상 비전송.</b> 웹캠 프레임은 MediaPipe WASM 런타임에서 브라우저 메모리로만 처리되고,
+            어떤 서버로도 업로드·저장되지 않는다. 네트워크 탭에서 영상 관련 아웃바운드 요청이 없음을 확인할 수 있다.</li>
+        <li><b>전송되는 것은 숫자와 문장뿐.</b> Gemini로 나가는 값은 정서 좌표·확률·불일치 플래그 같은
+            파생 수치와 사용자가 직접 입력한 문장이며, 이미지·랜드마크 원좌표는 포함하지 않는다.</li>
+        <li><b>키는 로컬에만.</b> API 키는 localStorage에만 두고 코드에 하드코딩하지 않는다. 상단 <b>삭제</b>로 즉시 폐기된다.</li>
+        <li><b>의료기기가 아니다.</b> 본 시스템은 정서 알아차림을 돕는 보조 도구이며 진단·치료·전문 심리상담을 대체하지 않는다.
+            지속적인 어려움이 있다면 교내 학생상담센터나 전문기관의 도움을 받기를 권한다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <span>마음퇴근 v1.4</span>
+  <span>2026-2 감성컴퓨팅 기말 대체과제</span>
+  <span>제작 이도엽 · 담당 오석희 교수</span>
+  <span class="spacer"></span>
+  <span id="footStat">session --</span>
+</footer>
+<script>
+"use strict";
+/* ============================================================
+   PART A · 상태 / 정서 모델 / 비전 파이프라인
+   ============================================================ */
+
+const $  = (s)=>document.querySelector(s);
+const $$ = (s)=>Array.from(document.querySelectorAll(s));
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const lerp =(a,b,t)=>a+(b-a)*t;
+const r2   =(n)=>Math.round(n*100)/100;
+const pad  =(n)=>String(n).padStart(2,"0");
+
+/* ---- 6종 정서 정의 --------------------------------------- */
+const EMO = [
+  {id:"joy",      ko:"기쁨 · 설렘",   short:"기쁨", v:+0.72, a:+0.48},
+  {id:"sadness",  ko:"슬픔 · 우울",   short:"슬픔", v:-0.66, a:-0.42},
+  {id:"anger",    ko:"분노 · 스트레스",short:"분노", v:-0.62, a:+0.66},
+  {id:"surprise", ko:"놀람",          short:"놀람", v:+0.14, a:+0.78},
+  {id:"anxiety",  ko:"불안 · 긴장",   short:"불안", v:-0.46, a:+0.56},
+  {id:"calm",     ko:"평온 · 이완",   short:"평온", v:+0.34, a:-0.44},
+];
+const EMO_IDX = Object.fromEntries(EMO.map((e,i)=>[e.id,i]));
+
+/* 판별 기여도가 큰 blendshape만 추린 목록.
+   52종 전부를 화면에 뿌리면 읽히지가 않아서 10개로 줄였다. */
+const SHOW_BS = ["mouthSmileLeft","mouthFrownLeft","browDownLeft","browInnerUp",
+  "eyeWideLeft","jawOpen","mouthPressLeft","noseSneerLeft","eyeSquintLeft","mouthStretchLeft"];
+
+/* ---- 전역 상태 -------------------------------------------- */
+const S = {
+  mode:"idle",              // idle | cam | sim
+  running:false,
+  showMesh:true,
+  faceOk:false,
+  fps:0, _fpsT:0, _fpsN:0,
+
+  bsRaw:{},                 // 원시 blendshape 0~1
+  bsBase:{},                // 개인 기준선
+  calibrated:false,
+  calibrating:false,
+  _calBuf:[], _calNeed:36,  // 약 1.5~2초(24~30fps 기준)
+
+  feat:{},                  // 파생 특징
+  probs:new Array(6).fill(0),
+  topIdx:5,
+  valence:0, arousal:0,
+  vSmooth:0, aSmooth:0,
+  trail:[],                 // 평면 잔상
+
+  preset:null,              // 수동 주입
+  _simPhase:Math.random()*1000,
+
+  // 대화 / 불일치
+  msgs:[], turns:0, incongruent:0,
+  isIncong:false, textV:0, lastGap:0,
+  maskedMs:0, _lastTick:performance.now(),
+
+  // 타임라인
+  tl:[], marks:[], t0:Date.now(),
+  firstV:null, toolsUsed:[], stamped:false,
+  sid:"S"+Date.now().toString(36).toUpperCase().slice(-6),
+};
+
+/* ============================================================
+   1. blendshape → 파생 특징
+   좌우 쌍은 평균. 한쪽만 잡히는 각도 문제를 줄이려고 그렇게 했다.
+   ============================================================ */
+function pair(o,l,r){ return ((o[l]||0)+(o[r]||0))/2; }
+
+function toFeatures(bs){
+  return {
+    smile : pair(bs,"mouthSmileLeft","mouthSmileRight"),
+    frown : pair(bs,"mouthFrownLeft","mouthFrownRight"),
+    browD : pair(bs,"browDownLeft","browDownRight"),
+    browIU: bs.browInnerUp||0,
+    browOU: pair(bs,"browOuterUpLeft","browOuterUpRight"),
+    eyeW  : pair(bs,"eyeWideLeft","eyeWideRight"),
+    jaw   : bs.jawOpen||0,
+    squint: pair(bs,"eyeSquintLeft","eyeSquintRight"),
+    press : pair(bs,"mouthPressLeft","mouthPressRight"),
+    sneer : pair(bs,"noseSneerLeft","noseSneerRight"),
+    cheek : pair(bs,"cheekSquintLeft","cheekSquintRight"),
+    stretch:pair(bs,"mouthStretchLeft","mouthStretchRight"),
+  };
+}
+
+/* 기준선 차감. 음수는 0으로 자른다(= 기준보다 덜 움직인 건 무시).
+   이렇게 안 하면 평소 입꼬리가 올라간 사람이 계속 "슬픔"으로 잡혔다. */
+function deltaBS(raw, base){
+  const o={};
+  for(const k in raw) o[k] = Math.max(0,(raw[k]||0) - (base[k]||0));
+  return o;
+}
+
+/* ============================================================
+   2. 정서 점수 → softmax
+   가중치는 논문 수치가 아니라 내가 직접 돌려보며 맞춘 값이다.
+   - 카페 조명(3000K 전구색)에서 browDown이 과검출돼 계수를 낮췄고
+   - 안경 착용 시 eyeSquint가 항상 떠 있어 joy 기여도를 0.5로 줄였다
+   ============================================================ */
+const W = {
+  joy     :{smile:3.30, cheek:1.15, squint:0.50, frown:-1.25, browD:-0.75},
+  sadness :{frown:2.65, browIU:1.80, smile:-1.70, jaw:-0.55, browD:0.35},
+  anger   :{browD:2.35, press:1.35, sneer:1.15, smile:-1.45, squint:0.45},
+  surprise:{eyeW:2.25, jaw:1.90, browOU:1.65, browD:-0.95, smile:-0.25},
+  anxiety :{browIU:1.55, press:1.30, stretch:1.05, eyeW:0.85, smile:-1.10},
+};
+/* calm 편향을 크게 잡은 이유 : 가만히 있을 때 6종이 17%씩 균등하게 나오면
+   화면상 "판독이 안 된다"처럼 보였다. 무표정은 무표정이라고 분명히 말해야 한다. */
+const CALM_BIAS = 2.20, CALM_PENALTY = 2.40, TEMP = 0.38;
+
+function scoreEmotions(f){
+  const act = f.smile+f.frown+f.browD+f.browIU+f.eyeW+f.jaw+f.press+f.sneer+f.stretch;
+  const raw = EMO.map(e=>{
+    if(e.id==="calm") return CALM_BIAS - CALM_PENALTY*act;
+    const w=W[e.id]; let s=0;
+    for(const k in w) s += w[k]*(f[k]||0);
+    return s;
+  });
+  const mx=Math.max(...raw);
+  const ex=raw.map(v=>Math.exp((v-mx)/TEMP));
+  const sum=ex.reduce((a,b)=>a+b,0);
+  return ex.map(v=>v/sum);
+}
+
+/* Valence / Arousal 직접 회귀.
+   6종 확률의 가중평균을 쓰는 방법도 해봤는데, 라벨 중심으로 끌려가서
+   좌표가 6개 점 근처에만 뭉쳤다. 그래서 특징에서 바로 뽑는 쪽으로 바꿨다. */
+function toVA(f){
+  /* 1차 계수는 전부 ±2 이상이었는데, 표정을 조금만 크게 지어도 ±1.00에
+     붙어 버려서 궤적이 벽에 붙은 선처럼 보였다. 최대 표정에서 |0.85| 근처가
+     나오도록 전체를 다시 낮춘 값이다. */
+  let v = 0.95*f.smile + 0.45*f.cheek
+        - 0.95*f.frown - 0.75*f.browD - 0.45*f.sneer - 0.35*f.browIU + 0.13;
+  /* 처음엔 각성 항에 미소를 안 넣었더니 '기쁨' 프리셋이 제4사분면(평온)으로
+     떨어졌다. Duchenne 미소는 볼 올림을 동반하는 고각성 표현이므로 추가. */
+  let a = 0.60*f.eyeW + 0.55*f.jaw + 0.55*f.browD + 0.55*f.press
+        + 0.50*f.browIU + 0.45*f.smile + 0.35*f.cheek + 0.35*f.stretch
+        + 0.45*f.sneer + 0.25*f.browOU - 0.50*f.frown - 0.26;
+  return {v:clamp(v,-1,1), a:clamp(a,-1,1)};
+}
+
+const QUADS = [
+  {t:"제2사분면 · 긴장 / 분노", d:"각성은 높고 정서가는 부정"},
+  {t:"제1사분면 · 기쁨 / 활력", d:"각성도 정서가도 모두 높음"},
+  {t:"제3사분면 · 우울 / 소진", d:"각성도 정서가도 모두 낮음"},
+  {t:"제4사분면 · 평온 / 이완", d:"정서가는 양호, 각성은 낮음"},
+];
+function quadOf(v,a){
+  if(v>=0 && a>=0) return QUADS[1];
+  if(v< 0 && a>=0) return QUADS[0];
+  if(v< 0 && a< 0) return QUADS[2];
+  return QUADS[3];
+}
+
+/* ============================================================
+   3. 시뮬레이션 소스
+   웹캠 없이도 전체 파이프라인이 동일하게 돌아가야 평가/시연이 편하다.
+   난수를 그냥 쓰면 값이 튀어서, 주기가 다른 사인파 3개를 겹쳐 썼다.
+   ============================================================ */
+const PRESET_TARGET = {
+  joy      :{smile:.68,cheek:.44,squint:.30},
+  sadness  :{frown:.58,browIU:.50,press:.14},
+  anger    :{browD:.66,press:.50,sneer:.30},
+  surprise :{eyeW:.70,jaw:.52,browOU:.64},
+  anxiety  :{browIU:.48,press:.46,stretch:.40,eyeW:.30},
+  calm     :{},
+};
+const SIM_KEYS=["mouthSmileLeft","mouthSmileRight","mouthFrownLeft","mouthFrownRight",
+  "browDownLeft","browDownRight","browInnerUp","browOuterUpLeft","browOuterUpRight",
+  "eyeWideLeft","eyeWideRight","jawOpen","eyeSquintLeft","eyeSquintRight",
+  "mouthPressLeft","mouthPressRight","noseSneerLeft","noseSneerRight",
+  "cheekSquintLeft","cheekSquintRight","mouthStretchLeft","mouthStretchRight"];
+
+const F2BS = {
+  smile:["mouthSmileLeft","mouthSmileRight"], frown:["mouthFrownLeft","mouthFrownRight"],
+  browD:["browDownLeft","browDownRight"],     browIU:["browInnerUp"],
+  browOU:["browOuterUpLeft","browOuterUpRight"], eyeW:["eyeWideLeft","eyeWideRight"],
+  jaw:["jawOpen"], squint:["eyeSquintLeft","eyeSquintRight"],
+  press:["mouthPressLeft","mouthPressRight"], sneer:["noseSneerLeft","noseSneerRight"],
+  cheek:["cheekSquintLeft","cheekSquintRight"], stretch:["mouthStretchLeft","mouthStretchRight"],
+};
+const simCur = {};
+function simFrame(){
+  S._simPhase += 0.016;
+  const p=S._simPhase;
+  const target={};
+  const tgtF = PRESET_TARGET[S.preset||"calm"]||{};
+  for(const fk in tgtF) (F2BS[fk]||[]).forEach(k=>target[k]=tgtF[fk]);
+
+  SIM_KEYS.forEach((k,i)=>{
+    const n = (Math.sin(p*0.7+i*1.3)*0.5 + Math.sin(p*1.9+i*0.6)*0.3
+             + Math.sin(p*3.3+i*2.1)*0.2);
+    const jitter = Math.max(0, n*0.055 + 0.028);
+    const t = (target[k]||0) + jitter;
+    simCur[k] = lerp(simCur[k]||0, t, 0.09);   // 급변 방지
+  });
+  // 자연스러운 눈 깜빡임
+  const blink = (Math.sin(p*0.55)>0.985)?0.9:0.04;
+  simCur.eyeBlinkLeft=blink; simCur.eyeBlinkRight=blink;
+  return {...simCur};
+}
+
+/* ============================================================
+   4. MediaPipe 로딩 (실패해도 앱이 죽으면 안 된다)
+   ============================================================ */
+const MP_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MP_WASM= MP_URL+"/wasm";
+const MP_MODEL="https://storage.googleapis.com/mediapipe-models/face_landmarker/"+
+               "face_landmarker/float16/1/face_landmarker.task";
+let landmarker=null, mpReady=false;
+
+async function loadMediaPipe(){
+  if(mpReady) return true;
+  try{
+    const vision = await import(MP_URL);
+    const files  = await vision.FilesetResolver.forVisionTasks(MP_WASM);
+    landmarker   = await vision.FaceLandmarker.createFromOptions(files,{
+      baseOptions:{ modelAssetPath:MP_MODEL, delegate:"GPU" },
+      runningMode:"VIDEO", numFaces:1,
+      outputFaceBlendshapes:true, outputFacialTransformationMatrixes:false,
+    });
+    mpReady=true; return true;
+  }catch(err){
+    console.warn("[마음퇴근] MediaPipe 로드 실패 → 시뮬레이션으로 내려감:",err);
+    return false;
+  }
+}
+
+async function startCam(){
+  $("#camNote").classList.add("show");
+  $("#camNote").innerHTML="얼굴 인식 모델을 불러오는 중입니다…";
+  const ok = await loadMediaPipe();
+  if(!ok){
+    $("#camNote").innerHTML="네트워크에서 인식 모델을 불러오지 못했습니다.<br>"+
+      "<b>시뮬레이션</b> 모드로 전체 기능을 확인할 수 있습니다.";
+    return;
+  }
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:{width:{ideal:640},height:{ideal:480},facingMode:"user"},audio:false});
+    const v=$("#video"); v.srcObject=stream;
+    await v.play();
+    S.mode="cam"; S.running=true;
+    $("#camNote").classList.remove("show");
+    $("#hudMode").textContent="웹캠 · 478 랜드마크";
+    $("#btnCam").textContent="카메라 작동 중";
+    loop();
+  }catch(err){
+    $("#camNote").innerHTML="카메라 권한이 거부되었습니다.<br>"+
+      "브라우저 주소창의 카메라 아이콘에서 허용하거나 <b>시뮬레이션</b>을 사용해 주세요.";
+  }
+}
+
+function startSim(){
+  const v=$("#video"); if(v.srcObject){ v.srcObject.getTracks().forEach(t=>t.stop()); v.srcObject=null; }
+  S.mode="sim"; S.running=true; S.faceOk=true;
+  $("#camNote").classList.remove("show");
+  $("#hudMode").textContent="시뮬레이션 · 합성 blendshape";
+  $("#btnCam").textContent="카메라 시작";
+  if(!S._looping) loop();
+}
+
+/* ============================================================
+   5. 메인 루프
+   ============================================================ */
+let lastVideoTime=-1;
+function loop(){
+  S._looping=true;
+  requestAnimationFrame(loop);
+  if(!S.running) return;
+
+  const now=performance.now();
+  S._fpsN++;
+  if(now-S._fpsT>500){ S.fps=Math.round(S._fpsN*1000/(now-S._fpsT)); S._fpsT=now; S._fpsN=0;
+                       $("#hudFps").textContent=S.fps+" fps"; }
+
+  let lms=null, bs=null;
+  if(S.mode==="cam" && landmarker){
+    const v=$("#video");
+    if(v.readyState>=2 && v.currentTime!==lastVideoTime){
+      lastVideoTime=v.currentTime;
+      try{
+        const res=landmarker.detectForVideo(v, now);
+        if(res.faceLandmarks && res.faceLandmarks.length){
+          lms=res.faceLandmarks[0];
+          bs={};
+          (res.faceBlendshapes?.[0]?.categories||[]).forEach(c=>bs[c.categoryName]=c.score);
+          S.faceOk=true;
+        }else{ S.faceOk=false; }
+      }catch(e){ S.faceOk=false; }
+    }
+  }else if(S.mode==="sim"){
+    bs=simFrame();
+  }
+
+  if(bs){
+    S.bsRaw=bs;
+    if(S.calibrating) collectBaseline(bs);
+    const d = S.calibrated ? deltaBS(bs,S.bsBase) : bs;
+    S.feat  = toFeatures(d);
+    S.probs = scoreEmotions(S.feat);
+    S.topIdx= S.probs.indexOf(Math.max(...S.probs));
+    // 수동 주입 중이면 해당 감정 확률을 강제로 끌어올린다(시연 안정성)
+    if(S.preset){ const i=EMO_IDX[S.preset]; if(S.probs[i]<0.5){ boostPreset(i); } }
+    const va = toVA(S.feat);
+    S.valence=va.v; S.arousal=va.a;
+    S.vSmooth=lerp(S.vSmooth,va.v,0.12);     // 좌표가 떨리면 읽기 힘들어 평활화
+    S.aSmooth=lerp(S.aSmooth,va.a,0.12);
+    S.trail.push([S.vSmooth,S.aSmooth]); if(S.trail.length>90) S.trail.shift();
+    if(S.firstV===null && (S.calibrated||S.mode==="sim")) S.firstV={v:S.vSmooth,a:S.aSmooth};
+  }
+
+  // 표면연기 누적 시간
+  const dt=now-S._lastTick; S._lastTick=now;
+  if(S.isIncong){
+    S.maskedMs+=dt;
+    if(now-(S._saiPaint||0)>400){ S._saiPaint=now; paintMaskedTime(); }
+  }
+
+  drawOverlay(lms);
+  paintReadouts();
+  drawPlane();
+}
+
+function boostPreset(i){
+  const p=S.probs.slice(); p[i]+=0.55;
+  const s=p.reduce((a,b)=>a+b,0); S.probs=p.map(x=>x/s); S.topIdx=i;
+  const e=EMO[i];
+  S.valence=lerp(S.valence,e.v,0.62); S.arousal=lerp(S.arousal,e.a,0.62);
+}
+
+/* ---- 기준선 보정 ---- */
+function collectBaseline(bs){
+  S._calBuf.push({...bs});
+  const pct=Math.min(100, S._calBuf.length/S._calNeed*100);
+  $("#calBar").style.width=pct+"%";
+  if(S._calBuf.length>=S._calNeed){
+    const sum={},n=S._calBuf.length;
+    S._calBuf.forEach(f=>{ for(const k in f) sum[k]=(sum[k]||0)+f[k]; });
+    const base={}; for(const k in sum) base[k]=sum[k]/n;
+    S.bsBase=base; S.calibrated=true; S.calibrating=false; S._calBuf=[];
+    $("#calState").innerHTML="<b style='color:var(--sage)'>보정 완료</b> — "+
+      n+"프레임 평균을 개인 기준선으로 저장했습니다. 이후 모든 판독은 Δ값 기준입니다.";
+    $("#hudMode").textContent += " · 보정됨";
+  }
+}
+function beginCalibration(){
+  if(!S.running){ alert("먼저 카메라 또는 시뮬레이션을 시작해 주세요."); return; }
+  S.calibrating=true; S._calBuf=[]; S.calibrated=false; $("#calBar").style.width="0%";
+  $("#calState").innerHTML="<b style='color:var(--stamp)'>보정 중…</b> 무표정을 유지해 주세요.";
+}
+
+/* ============================================================
+   6. 랜드마크 오버레이
+   예시처럼 메쉬 선을 촘촘히 깔면 얼굴이 안 보여서,
+   점은 잉크 스티플처럼 찍고 윤곽만 가는 선으로 둘렀다.
+   ============================================================ */
+const octx = ()=> $("#overlay").getContext("2d");
+function fitCanvas(c){
+  const r=c.getBoundingClientRect();
+  if(c.width!==Math.round(r.width)||c.height!==Math.round(r.height)){
+    c.width=Math.round(r.width); c.height=Math.round(r.height);
+  }
+}
+function drawOverlay(lms){
+  const c=$("#overlay"); fitCanvas(c); const x=octx();
+  x.clearRect(0,0,c.width,c.height);
+  if(S.mode==="sim"){ drawSimFace(x,c); return; }
+  if(!lms||!S.showMesh) return;
+  const W=c.width,H=c.height;
+  // 거울 모드라 x를 뒤집어 그린다
+  const px=(p)=>[(1-p.x)*W, p.y*H];
+  x.fillStyle="rgba(177,74,40,.72)";
+  for(let i=0;i<lms.length;i+=2){ const [a,b]=px(lms[i]); x.fillRect(a,b,1.6,1.6); }
+  x.strokeStyle="rgba(246,238,224,.55)"; x.lineWidth=1;
+  const OUT=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,
+             152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+  x.beginPath(); OUT.forEach((id,i)=>{ const [a,b]=px(lms[id]); i?x.lineTo(a,b):x.moveTo(a,b); });
+  x.closePath(); x.stroke();
+}
+/* 시뮬레이션일 때 보여줄 모식 얼굴.
+   실제 영상이 없으니 특징값에 따라 눈썹/입이 실제로 움직이게 그렸다. */
+function drawSimFace(x,c){
+  const W=c.width,H=c.height,cx=W/2,cy=H/2,R=Math.min(W,H)*0.3;
+  const f=S.feat||{};
+  x.fillStyle="#1D1913"; x.fillRect(0,0,W,H);
+  x.strokeStyle="rgba(220,210,190,.10)"; x.lineWidth=1;
+  for(let i=0;i<W;i+=22){x.beginPath();x.moveTo(i,0);x.lineTo(i,H);x.stroke();}
+  for(let i=0;i<H;i+=22){x.beginPath();x.moveTo(0,i);x.lineTo(W,i);x.stroke();}
+  x.strokeStyle="rgba(246,238,224,.6)"; x.lineWidth=1.4;
+  x.beginPath(); x.ellipse(cx,cy,R*0.84,R*1.06,0,0,Math.PI*2); x.stroke();
+  /* 468점을 흉내 내려고 난수를 뿌렸더니 그냥 노이즈처럼 보였다.
+     얼굴 부위(윤곽·이마·볼·코·턱)별로 나눠 찍으니 훨씬 메쉬답다. */
+  x.fillStyle="rgba(177,74,40,.85)";
+  const dot=(a,b)=>x.fillRect(a,b,1.7,1.7);
+  for(let ring=1;ring<=5;ring++){                 // 동심 윤곽
+    const rr=ring/5*0.96, n=16+ring*10;
+    for(let i=0;i<n;i++){
+      const t=i/n*Math.PI*2;
+      dot(cx+Math.cos(t)*R*0.84*rr, cy+Math.sin(t)*R*1.06*rr);
+    }
+  }
+  for(let i=0;i<13;i++){                          // 콧대
+    dot(cx-1+Math.sin(i)*1.5, cy-R*0.18+i*R*0.045);
+  }
+  [-1,1].forEach(s=>{                             // 볼
+    for(let r=0;r<4;r++) for(let cN=0;cN<5;cN++)
+      dot(cx+s*(R*0.30+cN*R*0.09), cy+R*0.08+r*R*0.085);
+  });
+  const eyeY=cy-R*0.22, eyeDx=R*0.36;
+  const open=0.10+(f.eyeW||0)*0.16-(f.squint||0)*0.05;
+  x.strokeStyle="#F2E9D8"; x.lineWidth=2;
+  [-1,1].forEach(s=>{
+    x.beginPath(); x.ellipse(cx+s*eyeDx,eyeY,R*0.16,R*Math.max(0.03,open),0,0,Math.PI*2); x.stroke();
+    const bY=eyeY-R*0.3+(f.browD||0)*R*0.12-(f.browOU||0)*R*0.10;
+    x.beginPath(); x.moveTo(cx+s*eyeDx-R*0.18,bY+(f.browIU?-R*0.05*s*0:0));
+    x.lineTo(cx+s*eyeDx+R*0.18,bY+(f.browD||0)*R*0.05); x.stroke();
+  });
+  const mY=cy+R*0.46, curve=((f.smile||0)-(f.frown||0))*R*0.34;
+  x.lineWidth=2.4; x.beginPath();
+  x.moveTo(cx-R*0.3,mY); x.quadraticCurveTo(cx,mY+curve+ (f.jaw||0)*R*0.5, cx+R*0.3,mY); x.stroke();
+  x.fillStyle="rgba(230,220,200,.45)"; x.font="10px monospace";
+  x.fillText("SIMULATED SOURCE · no camera", 10, H-10);
+}
+</script>
+<script>
+"use strict";
+/* ============================================================
+   PART B · 화면 그리기 / 불일치 판정 / 그래프
+   ============================================================ */
+
+/* ---- 6종 막대 + 원시값 표 ---- */
+function buildBars(){
+  $("#bars").innerHTML = EMO.map((e,i)=>`
+    <div class="bar-row" data-i="${i}">
+      <span class="nm">${e.ko}</span>
+      <span class="track"><span class="fill" style="width:0%"></span></span>
+      <span class="vl">0%</span>
+    </div>`).join("");
+  $("#rawTable").innerHTML = SHOW_BS.map(k=>`
+    <tr data-k="${k}"><td>${k.replace(/Left$/,"")}</td><td>0.00</td></tr>`).join("");
+}
+
+function paintReadouts(){
+  const rows=$$("#bars .bar-row");
+  rows.forEach((row,i)=>{
+    const p=S.probs[i]||0;
+    row.querySelector(".fill").style.width=(p*100).toFixed(1)+"%";
+    row.querySelector(".vl").textContent=Math.round(p*100)+"%";
+    row.classList.toggle("top", i===S.topIdx);
+  });
+  const top=EMO[S.topIdx];
+  $("#camEmotion").textContent = S.running ? top.ko : "판독 전";
+  $("#camPct").textContent = S.running ? Math.round((S.probs[S.topIdx]||0)*100)+"%" : "--%";
+
+  const src = S.calibrated ? deltaBS(S.bsRaw,S.bsBase) : S.bsRaw;
+  $$("#rawTable tr").forEach(tr=>{
+    const k=tr.dataset.k, v=src[k]||0;
+    tr.lastElementChild.textContent=v.toFixed(2);
+    tr.classList.toggle("hi", v>0.28);
+  });
+
+  $("#vTxt").textContent=(S.vSmooth>=0?"+":"")+S.vSmooth.toFixed(2);
+  $("#aTxt").textContent=(S.aSmooth>=0?"+":"")+S.aSmooth.toFixed(2);
+  $("#vPin").style.left=((S.vSmooth+1)/2*100)+"%";
+  $("#aPin").style.left=((S.aSmooth+1)/2*100)+"%";
+  const q=quadOf(S.vSmooth,S.aSmooth);
+  $("#quadName").textContent = S.running ? q.t : "측정 전";
+  $("#footStat").textContent =
+    `session ${S.sid} · ${S.mode} · V${S.vSmooth>=0?"+":""}${S.vSmooth.toFixed(2)} A${S.aSmooth>=0?"+":""}${S.aSmooth.toFixed(2)}`;
+}
+
+/* ============================================================
+   정서 평면 (모눈종이 위에 잉크로 찍는 느낌)
+   ============================================================ */
+function drawPlane(){
+  const c=$("#plane"), x=c.getContext("2d");
+  const W=c.width,H=c.height, m=34, w=W-m*2, h=H-m*2, cx=m+w/2, cy=m+h/2;
+  x.clearRect(0,0,W,H);
+  x.fillStyle="#FFFDF8"; x.fillRect(0,0,W,H);
+
+  // 모눈
+  x.strokeStyle="#E8E0CD"; x.lineWidth=1;
+  for(let i=0;i<=10;i++){
+    const gx=m+w*i/10, gy=m+h*i/10;
+    x.beginPath(); x.moveTo(gx,m); x.lineTo(gx,m+h); x.stroke();
+    x.beginPath(); x.moveTo(m,gy); x.lineTo(m+w,gy); x.stroke();
+  }
+  // 사분면 옅은 색
+  const tint=[["#F3F6F1",cx,m,w/2,h/2],["#FBF1EC",m,m,w/2,h/2],
+              ["#F1F3F7",m,cy,w/2,h/2],["#F6F4EC",cx,cy,w/2,h/2]];
+  tint.forEach(([col,a,b,cw,ch])=>{ x.fillStyle=col; x.globalAlpha=.75; x.fillRect(a,b,cw,ch); x.globalAlpha=1; });
+  x.strokeStyle="#E8E0CD";
+  for(let i=0;i<=10;i++){
+    const gx=m+w*i/10, gy=m+h*i/10;
+    x.beginPath(); x.moveTo(gx,m); x.lineTo(gx,m+h); x.stroke();
+    x.beginPath(); x.moveTo(m,gy); x.lineTo(m+w,gy); x.stroke();
+  }
+  // 축
+  x.strokeStyle="#231F1A"; x.lineWidth=1.6;
+  x.beginPath(); x.moveTo(m,cy); x.lineTo(m+w,cy); x.stroke();
+  x.beginPath(); x.moveTo(cx,m); x.lineTo(cx,m+h); x.stroke();
+  // 원형 모형 보조원
+  x.strokeStyle="rgba(35,31,26,.18)"; x.setLineDash([4,5]);
+  [0.5,1].forEach(r=>{ x.beginPath(); x.arc(cx,cy,w/2*r,0,Math.PI*2); x.stroke(); });
+  x.setLineDash([]);
+
+  // 라벨
+  x.fillStyle="#6B6356"; x.font="600 19px sans-serif"; x.textAlign="center";
+  x.fillText("+ AROUSAL", cx, m-12);
+  x.fillText("− AROUSAL", cx, m+h+24);
+  x.textAlign="left";  x.fillText("− VALENCE", 4, cy-9);
+  x.textAlign="right"; x.fillText("+ VALENCE", W-4, cy-9);
+  x.font="700 18px sans-serif"; x.fillStyle="#9A9183"; x.textAlign="center";
+  x.fillText("긴장·분노", m+w*0.25, m+22);
+  x.fillText("기쁨·활력", m+w*0.75, m+22);
+  x.fillText("우울·소진", m+w*0.25, m+h-10);
+  x.fillText("평온·이완", m+w*0.75, m+h-10);
+
+  // 6종 기준점
+  x.font="600 15px sans-serif";
+  EMO.forEach(e=>{
+    const px=cx+e.v*w/2, py=cy-e.a*h/2;
+    x.fillStyle="rgba(35,31,26,.22)"; x.beginPath(); x.arc(px,py,4,0,Math.PI*2); x.fill();
+    x.fillStyle="rgba(107,99,86,.6)"; x.fillText(e.short, px, py-9);
+  });
+
+  // 궤적
+  const T=S.trail;
+  for(let i=1;i<T.length;i++){
+    const al=i/T.length;
+    x.strokeStyle=`rgba(177,74,40,${al*0.5})`; x.lineWidth=1+al*1.6;
+    x.beginPath();
+    x.moveTo(cx+T[i-1][0]*w/2, cy-T[i-1][1]*h/2);
+    x.lineTo(cx+T[i][0]*w/2,   cy-T[i][1]*h/2);
+    x.stroke();
+  }
+  // 현재 위치
+  const px=cx+S.vSmooth*w/2, py=cy-S.aSmooth*h/2;
+  x.fillStyle="rgba(177,74,40,.16)"; x.beginPath(); x.arc(px,py,17,0,Math.PI*2); x.fill();
+  x.fillStyle="#B14A28"; x.strokeStyle="#FFFDF8"; x.lineWidth=3;
+  x.beginPath(); x.arc(px,py,8,0,Math.PI*2); x.fill(); x.stroke();
+}
+
+/* ============================================================
+   한국어 텍스트 정서 사전
+   KNU 감성사전 같은 공개 사전을 그대로 쓰기엔 용량이 커서,
+   대화 주제(감정노동·학업·소진)에 자주 나오는 표현 위주로 직접 추렸다.
+   어미/구어체가 많아 형태소 분석 없이 부분일치로 매칭한다.
+   ============================================================ */
+const LEX_NEG = {
+  "죽겠":-.85,"힘들":-.72,"지치":-.70,"지쳤":-.72,"우울":-.80,"슬프":-.75,"슬퍼":-.75,
+  "울고":-.78,"눈물":-.70,"외로":-.68,"공허":-.66,"짜증":-.70,"화나":-.76,"분노":-.80,
+  "빡치":-.78,"서럽":-.72,"억울":-.74,"답답":-.62,"불안":-.70,"초조":-.65,"긴장":-.55,
+  "무섭":-.68,"두렵":-.70,"걱정":-.58,"스트레스":-.68,"번아웃":-.80,"소진":-.72,
+  "버겁":-.66,"벅차":-.60,"미치겠":-.76,"싫":-.60,"최악":-.82,"망했":-.75,"포기":-.70,
+  "아프":-.62,"괴롭":-.76,"비참":-.80,"무기력":-.74,"의욕이 없":-.70,"하기 싫":-.66,
+  "진상":-.70,"컴플레인":-.60,"감정노동":-.55,"눈치":-.48,"참":-.30,"견디":-.45,
+  // 아래는 실제로 문장을 넣어 보고 놓친 표현을 추가한 것
+  "한 소리":-.55,"싫은 소리":-.60,"혼났":-.62,"치였":-.58,"시달":-.65,
+  "버티":-.40,"울컥":-.66,"속상":-.70,"서운":-.58,"막막":-.68,"밀렸":-.45,
+};
+const LEX_POS = {
+  "좋":.62,"행복":.82,"기쁘":.80,"기뻐":.80,"설레":.74,"신나":.78,"즐거":.76,"즐겁":.76,
+  "감사":.70,"고마":.68,"든든":.62,"뿌듯":.74,"보람":.70,"편안":.60,"평온":.58,
+  "괜찮":.45,"나아":.55,"풀렸":.62,"웃":.32,"재밌":.72,"재미":.68,"사랑":.80,
+  "할 만":.48,"버틸":.35,"다행":.62,"쉬었":.45,"힐링":.68,
+  "편했":.52,"편하":.50,"무난":.42,"그럭저럭":.30,"견딜 만":.40,"홀가분":.70,
+};
+const NEGATORS=["안 ","안함","않","못 ","아니","전혀","별로","하나도"];
+const INTENS  =["너무","진짜","정말","완전","엄청","겁나","되게","매우","레알"];
+
+function textValence(t){
+  if(!t||!t.trim()) return {v:0,hits:[]};
+  const s=t.toLowerCase(); let sum=0,n=0; const hits=[];
+  const scan=(dict)=>{
+    for(const w in dict){
+      let idx=s.indexOf(w);
+      while(idx>-1){
+        let sc=dict[w];
+        const near=s.slice(Math.max(0,idx-6),idx);
+        if(NEGATORS.some(g=>near.includes(g))) sc*=-0.75;    // 부정어 반전(약하게)
+        if(INTENS.some(g=>near.includes(g)))   sc*=1.22;     // 강조어
+        sum+=sc; n++; hits.push(w);
+        idx=s.indexOf(w,idx+w.length);
+      }
+    }
+  };
+  scan(LEX_NEG); scan(LEX_POS);
+  if(!n) return {v:0,hits:[]};
+  // 평균 + 개수 보정. 부정 단어가 여러 개 쌓이면 조금 더 강하게.
+  const avg=sum/n;
+  return {v:clamp(avg*(1+Math.min(n-1,3)*0.09),-1,1), hits};
+}
+
+/* 불일치 판정 : 부호가 반대이고 간격이 임계치 이상일 때만.
+   처음엔 간격만 봤는데, V=+0.1 / 텍스트=−0.4 같은 애매한 경우까지
+   전부 "불일치"로 떠서 쓸모가 없었다. 부호 조건을 넣고 나서 잡음이 크게 줄었다. */
+const GAP_TH=0.45;
+function judgeIncongruence(txt){
+  const tv=textValence(txt).v;
+  const fv=S.vSmooth;
+  const gap=Math.abs(fv-tv);
+  const opposite = (fv>0.05 && tv<-0.05) || (fv<-0.05 && tv>0.05);
+  const inc = opposite && gap>=GAP_TH;
+  S.textV=tv; S.lastGap=gap; S.isIncong=inc;
+  S.turns++; if(inc) S.incongruent++;
+  paintSAI();
+  return {inc, tv, fv, gap};
+}
+
+function paintSAI(){
+  const box=$("#saiBox");
+  const pct = S.turns? (S.incongruent/S.turns*100):0;
+  $("#saiPct").textContent=Math.round(pct)+"%";
+  $("#saiCnt").textContent=S.incongruent+" / "+S.turns;
+  paintMaskedTime();
+  box.classList.toggle("alert", S.isIncong);
+
+  if(!S.turns){
+    $("#saiTitle").textContent="아직 발화 기록이 없습니다";
+    $("#saiDesc").textContent="대화를 시작하면 표정과 말의 정서 방향을 맞대어 봅니다.";
+  }else if(S.isIncong){
+    $("#saiTitle").textContent="표면연기 감지 — 표정과 말이 반대 방향입니다";
+    $("#saiDesc").innerHTML=
+      `표정 Valence <b>${S.vSmooth>=0?"+":""}${S.vSmooth.toFixed(2)}</b> ↔ `+
+      `텍스트 Valence <b>${S.textV>=0?"+":""}${S.textV.toFixed(2)}</b> `+
+      `(간격 ${S.lastGap.toFixed(2)} ≥ 임계 ${GAP_TH}). AI가 직면형으로 전환합니다.`;
+  }else{
+    $("#saiTitle").textContent="표정과 말의 방향이 일치합니다";
+    $("#saiDesc").innerHTML=
+      `표정 <b>${S.vSmooth>=0?"+":""}${S.vSmooth.toFixed(2)}</b> / 텍스트 `+
+      `<b>${S.textV>=0?"+":""}${S.textV.toFixed(2)}</b> — 간격 ${S.lastGap.toFixed(2)}로 임계 미만입니다.`;
+  }
+  drawDial(pct);
+}
+
+function paintMaskedTime(){
+  const sec=Math.floor(S.maskedMs/1000);
+  $("#saiTime").textContent=pad(Math.floor(sec/60))+":"+pad(sec%60);
+}
+function drawDial(pct){
+  const c=$("#saiDial"), x=c.getContext("2d"), W=c.width, R=W/2;
+  x.clearRect(0,0,W,W);
+  x.lineWidth=15; x.lineCap="butt";
+  x.strokeStyle="#E4DCC9";
+  x.beginPath(); x.arc(R,R,R-12,-Math.PI*0.75,Math.PI*0.75); x.stroke();
+  const t=-Math.PI*0.75 + (Math.PI*1.5)*(pct/100);
+  x.strokeStyle = pct>50 ? "#B14A28" : pct>25 ? "#A9792A" : "#5B7A58";
+  x.beginPath(); x.arc(R,R,R-12,-Math.PI*0.75,t); x.stroke();
+  x.fillStyle="#231F1A"; x.textAlign="center";
+  x.font="700 42px sans-serif"; x.fillText(Math.round(pct)+"%",R,R+10);
+  x.font="500 17px monospace"; x.fillStyle="#9A9183"; x.fillText("SAI",R,R+34);
+}
+
+/* ============================================================
+   타임라인 (장부 괘선 위 꺾은선)
+   ============================================================ */
+function pushTimeline(mark){
+  S.tl.push({t:Date.now()-S.t0, v:S.vSmooth, a:S.aSmooth});
+  if(mark) S.marks.push({t:Date.now()-S.t0, label:mark});
+  if(S.tl.length>260) S.tl.shift();
+  drawTimeline(); updateStampState();
+}
+function drawTimeline(){
+  const c=$("#timeline"), x=c.getContext("2d");
+  const W=c.width,H=c.height, L=54,Rr=18,T=16,B=30, w=W-L-Rr, h=H-T-B;
+  x.clearRect(0,0,W,H); x.fillStyle="#FFFDF8"; x.fillRect(0,0,W,H);
+
+  // 가로 괘선
+  x.strokeStyle="#E8E0CD"; x.lineWidth=1; x.fillStyle="#9A9183";
+  x.font="500 17px monospace"; x.textAlign="right";
+  for(let i=0;i<=8;i++){
+    const val=1-i*0.25, y=T+h*i/8;
+    x.beginPath(); x.moveTo(L,y); x.lineTo(L+w,y);
+    x.strokeStyle = (i===4)?"#C6BBA4":"#E8E0CD"; x.stroke();
+    x.fillText((val>0?"+":"")+val.toFixed(2), L-9, y+6);
+  }
+  if(S.tl.length<2){
+    x.fillStyle="#9A9183"; x.textAlign="center"; x.font="500 20px sans-serif";
+    x.fillText("대화하거나 전환 도구를 사용하면 기록이 쌓입니다", L+w/2, T+h/2);
+    return;
+  }
+  const maxT=Math.max(S.tl[S.tl.length-1].t, 30000);
+  const X=(t)=>L+w*(t/maxT), Y=(v)=>T+h*(1-(v+1)/2);
+
+  // 개입 시점
+  /* 개입이 몰리면 라벨이 서로 겹쳐 읽을 수가 없었다.
+     직전 라벨과 가까우면 한 칸씩 내려 쌓는 식으로 바꿨다. */
+  let lastX=-999, lane=0;
+  S.marks.forEach(mk=>{
+    const mx=X(mk.t);
+    x.strokeStyle="rgba(177,74,40,.38)"; x.setLineDash([3,4]); x.lineWidth=1.4;
+    x.beginPath(); x.moveTo(mx,T); x.lineTo(mx,T+h); x.stroke(); x.setLineDash([]);
+    lane = (mx-lastX < 150) ? (lane+1)%3 : 0;
+    lastX = mx;
+    const lab = mk.label.length>6 ? mk.label.slice(0,6)+"…" : mk.label;
+    x.fillStyle="#B14A28"; x.font="500 15px sans-serif"; x.textAlign="left";
+    x.fillText(lab, mx+4, T+14+lane*19);
+  });
+
+  const line=(key,color,dash)=>{
+    x.strokeStyle=color; x.lineWidth=2.6; x.setLineDash(dash||[]);
+    x.beginPath(); S.tl.forEach((p,i)=>{ const a=X(p.t), b=Y(p[key]); i?x.lineTo(a,b):x.moveTo(a,b); });
+    x.stroke(); x.setLineDash([]);
+    const last=S.tl[S.tl.length-1];
+    x.fillStyle=color; x.beginPath(); x.arc(X(last.t),Y(last[key]),5,0,Math.PI*2); x.fill();
+  };
+  line("a","#3B5878",[7,5]);
+  line("v","#5B7A58");
+
+  x.fillStyle="#9A9183"; x.textAlign="center"; x.font="500 16px monospace";
+  for(let i=0;i<=4;i++){
+    const t=maxT*i/4, s=Math.floor(t/1000);
+    x.fillText(pad(Math.floor(s/60))+":"+pad(s%60), X(t), H-10);
+  }
+}
+</script>
+<script>
+"use strict";
+/* ============================================================
+   PART C · 동적 지시서 / 대화 / 정서전환 도구 / 퇴근 도장
+   ============================================================ */
+
+/* ---- 페르소나 결정 -------------------------------------------
+   사분면으로 네 가지를 나누고, 불일치가 잡히면 그 위에 덮어쓴다.
+   "표정은 웃는데 말은 힘들다"는 상황에서 평소 톤으로 답하면
+   사용자가 더 소외된다고 느낄 것 같아 별도 분기를 뒀다.          */
+const PERSONA = {
+  comfort :{ko:"위로형",  rule:"속도를 늦추고 먼저 감정을 그대로 받아 준다. 해결책 제시는 사용자가 요청하기 전까지 미룬다."},
+  calmdown:{ko:"진정형",  rule:"짧고 단정한 문장으로 각성을 낮춘다. 호흡·신체 감각으로 주의를 돌리는 말을 한 번 섞는다."},
+  cheer   :{ko:"동행형",  rule:"지금의 좋은 상태를 구체적으로 되짚어 주고 그 감정을 조금 더 길게 유지할 방법을 제안한다."},
+  coach   :{ko:"코칭형",  rule:"차분한 상태를 활용해 오늘 하루를 정리하는 질문을 한 가지만 던진다."},
+  confront:{ko:"직면형",  rule:"'괜찮다'는 말과 표정이 어긋난다는 사실을 비난 없이 짚어 준다. 추궁하지 말고, 숨기지 않아도 된다는 허락을 먼저 준다."},
+};
+function pickPersona(){
+  if(S.isIncong) return "confront";
+  const v=S.vSmooth, a=S.aSmooth;
+  if(v<0 && a>=0) return "calmdown";
+  if(v<0 && a< 0) return "comfort";
+  if(v>=0&& a>=0) return "cheer";
+  return "coach";
+}
+
+/* ---- System Prompt 조립 --------------------------------------
+   실시간 변수는 전부 여기서 한 번에 주입한다. 화면의 지시서 뷰어와
+   실제 전송 문자열이 다르면 안 되므로 같은 함수를 공유한다.       */
+function buildSystemPrompt(){
+  const p=PERSONA[pickPersona()];
+  const q=quadOf(S.vSmooth,S.aSmooth);
+  const top=EMO[S.topIdx];
+  const probTxt=EMO.map((e,i)=>`${e.short} ${(S.probs[i]*100||0).toFixed(0)}%`).join(" / ");
+  const sai = S.turns? Math.round(S.incongruent/S.turns*100):0;
+
+  return `[역할]
+너는 '마음퇴근'의 정서 동반자다. 감정노동(서비스직·응대 업무)을 하며
+하루를 보낸 사용자가 퇴근 후 감정을 정리하도록 돕는다.
+진단하거나 처방하지 않는다. 의료·심리상담을 대체하지 않는다.
+
+[실시간 센서 입력]  ※ 아래 값은 매 턴 갱신되어 주입된다
+- 우세 정서      : ${top.ko} (확률 ${(S.probs[S.topIdx]*100||0).toFixed(1)}%)
+- 6종 확률       : ${probTxt}
+- Valence(정서가): ${S.vSmooth>=0?"+":""}${S.vSmooth.toFixed(2)}
+- Arousal(각성도): ${S.aSmooth>=0?"+":""}${S.aSmooth.toFixed(2)}
+- 정서 사분면    : ${q.t}
+- 표정·텍스트 불일치: ${S.isIncong?"TRUE":"FALSE"} (간격 ${S.lastGap.toFixed(2)} / 임계 ${GAP_TH})
+- 누적 표면연기 지수: ${sai}% (${S.incongruent}/${S.turns}턴)
+- 센서 모드      : ${S.mode==="cam"?"웹캠 실측":"시뮬레이션"} / 기준선 ${S.calibrated?"보정됨":"미보정"}
+
+[적용 페르소나] ${p.ko}
+${p.rule}
+
+[출력 규칙]
+1. 한국어 존댓말, 2~4문장, 180자 이내.
+2. 센서 수치를 그대로 읽어 주지 말 것. 수치는 톤을 정하는 데만 쓴다.
+3. 조언은 최대 한 가지. 질문도 최대 한 개.
+4. 과장된 공감 표현("너무 힘드셨겠어요!")과 이모지는 쓰지 않는다.
+5. 위험 신호가 감지되면 전문기관 안내를 1문장 덧붙인다.`;
+}
+
+function renderPromptView(){
+  const raw=buildSystemPrompt();
+  const esc=raw.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+  const html=esc
+    .replace(/^(\[[^\]]+\].*)$/gm,'<span class="k">$1</span>')
+    .replace(/(: )([^\n]*(?:TRUE|FALSE|[+\-]?\d+\.\d+|\d+%)[^\n]*)/g,'$1<span class="v">$2</span>')
+    .replace(/(※[^\n]*)/g,'<span class="c">$1</span>');
+  $("#promptView").innerHTML=html;
+  const pk=pickPersona();
+  $("#chipPersona").textContent="페르소나 · "+PERSONA[pk].ko;
+  $("#chipPersona").className="chip "+(pk==="confront"?"hot":"on");
+  $("#chipCong").textContent = S.isIncong? "불일치 감지" : "정서 일치";
+  $("#chipCong").className="chip "+(S.isIncong?"hot":"");
+}
+
+/* ============================================================
+   Gemini 호출 (키 없으면 내장 규칙엔진)
+   ============================================================ */
+const MODEL="gemini-2.5-flash";
+const KEY_STORE="mindclockout.gemini.key";
+function getKey(){ try{return localStorage.getItem(KEY_STORE)||"";}catch(e){return "";} }
+
+async function askGemini(userText){
+  const key=getKey();
+  if(!key) return {text:ruleReply(userText), by:"rule-engine"};
+  const hist=S.msgs.slice(-6).map(m=>({role:m.role==="me"?"user":"model",parts:[{text:m.text}]}));
+  const url=`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(key)}`;
+  try{
+    const res=await fetch(url,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        systemInstruction:{parts:[{text:buildSystemPrompt()}]},
+        contents:[...hist,{role:"user",parts:[{text:userText}]}],
+        generationConfig:{temperature:0.85,topP:0.95,maxOutputTokens:400},
+      }),
+    });
+    if(!res.ok){
+      const e=await res.text();
+      console.warn("[Gemini] HTTP",res.status,e);
+      return {text:ruleReply(userText), by:"rule-engine (API "+res.status+")"};
+    }
+    const j=await res.json();
+    const t=j?.candidates?.[0]?.content?.parts?.map(p=>p.text).join("")?.trim();
+    return t? {text:t, by:MODEL} : {text:ruleReply(userText), by:"rule-engine (빈 응답)"};
+  }catch(err){
+    console.warn("[Gemini] 네트워크 실패:",err);
+    return {text:ruleReply(userText), by:"rule-engine (오프라인)"};
+  }
+}
+
+/* 규칙엔진: API 키가 없어도 과제 시연이 끊기지 않게 하려고 넣었다.
+   페르소나별 문장 틀을 두고 사용자가 쓴 단어 하나를 되받아 쓴다. */
+const RULE = {
+  confront:[
+    "지금 표정은 {face}에 가까운데 말씀은 괜찮다고 하시네요. 그 사이가 조금 넓어 보입니다. 괜찮지 않아도 여기서는 괜찮습니다.",
+    "말로는 아무렇지 않다고 하셨지만 얼굴에는 다른 게 남아 있습니다. 오늘 어떤 장면이 제일 오래 붙어 있나요?",
+  ],
+  comfort:[
+    "오늘 많이 눌러 담으셨던 것 같습니다. 지금은 더 설명하지 않으셔도 됩니다.",
+    "그 자리에서 버틴 것만으로 이미 할 몫은 하셨습니다. 잠깐 숨을 길게 한 번 내쉬어 볼까요.",
+  ],
+  calmdown:[
+    "지금 각성도가 올라와 있습니다. 어깨 힘을 한 번만 풀어 보세요.",
+    "급하게 정리하지 않아도 됩니다. 발바닥이 바닥에 닿는 느낌에 잠깐 머물러 보세요.",
+  ],
+  cheer:[
+    "지금 상태가 꽤 좋습니다. 이 기분을 만든 게 뭐였는지 한 줄만 적어 두면 다음에 꺼내 쓸 수 있습니다.",
+    "좋은 흐름입니다. 오늘 중에 이 감정을 가장 길게 끌고 갈 수 있는 시간은 언제일까요?",
+  ],
+  coach:[
+    "지금은 비교적 고요한 상태입니다. 오늘 하루 중 가장 덜어내고 싶은 장면 하나만 고른다면 무엇일까요?",
+    "차분할 때가 정리하기 좋습니다. 내일의 나에게 한 문장만 남긴다면 어떤 말을 남기시겠어요?",
+  ],
+};
+function ruleReply(t){
+  const pk=pickPersona();
+  const pool=RULE[pk]||RULE.coach;
+  const pick=pool[Math.floor(Math.random()*pool.length)];
+  return pick.replace("{face}", EMO[S.topIdx].short);
+}
+
+/* ============================================================
+   대화 UI
+   ============================================================ */
+function addMsg(role,text,meta){
+  S.msgs.push({role,text});
+  const el=document.createElement("div");
+  el.className="msg "+(role==="me"?"me":role==="sys"?"sys":"ai");
+  el.innerHTML =
+    (role==="ai"?'<div class="tag">MIND CLOCK-OUT</div>':"")+
+    '<div class="bub"></div>'+
+    (meta?`<div class="meta">${meta}</div>`:"");
+  el.querySelector(".bub").textContent=text;
+  $("#log").appendChild(el); $("#log").scrollTop=1e9;
+  return el;
+}
+function typingOn(){
+  const el=document.createElement("div");
+  el.className="msg ai"; el.id="typing";
+  el.innerHTML='<div class="tag">MIND CLOCK-OUT</div><div class="bub typing"><span></span><span></span><span></span></div>';
+  $("#log").appendChild(el); $("#log").scrollTop=1e9;
+}
+function typingOff(){ const e=$("#typing"); if(e) e.remove(); }
+
+async function send(text){
+  if(!text.trim()) return;
+  const j=judgeIncongruence(text);
+  addMsg("me",text,
+    `표정 ${EMO[S.topIdx].short} · V${j.fv>=0?"+":""}${j.fv.toFixed(2)} / 텍스트 V${j.tv>=0?"+":""}${j.tv.toFixed(2)}`);
+  if(j.inc) addMsg("sys","표면연기 감지 — 간격 "+j.gap.toFixed(2)+" · 페르소나를 직면형으로 전환합니다.");
+  renderPromptView();
+  pushTimeline("대화");
+  typingOn();
+  const {text:reply, by} = await askGemini(text);
+  typingOff();
+  addMsg("ai",reply);
+  $("#chipModel").textContent=by;
+  logRow("chat");
+}
+
+/* ============================================================
+   정서 전환 도구 — Gross(1998) 4단계에 배치
+   ============================================================ */
+const TOOLS=[
+  {id:"iso",   stage:"주의 배치",  t:"ISO 플레이리스트", d:"지금 기분에서 출발해 서서히 목표 정서로 옮겨 가는 선곡", goal:"calm"},
+  {id:"color", stage:"주의 배치",  t:"오늘의 색",        d:"정서 좌표에 대응하는 색과 그 색을 둘 자리 제안",        goal:null},
+  {id:"reap",  stage:"인지 재평가",t:"한 줄 다시 쓰기",  d:"오늘 있었던 일을 다른 문장으로 바꿔 적기",              goal:"calm"},
+  {id:"poem",  stage:"인지 재평가",t:"즉석 시",          d:"현재 감정 좌표를 재료로 삼은 넉 줄짜리 시",             goal:null},
+  {id:"sigh",  stage:"반응 조절",  t:"생리적 한숨 호흡", d:"짧은 들숨 2회 + 긴 날숨으로 각성도 낮추기",             goal:"calm"},
+  {id:"food",  stage:"반응 조절",  t:"오늘 한 끼",       d:"각성·정서가에 맞춘 식사와 온도 추천",                   goal:null},
+  {id:"log",   stage:"상황 수정",  t:"교대 일지",        d:"표정·대화·좌표를 모아 오늘 근무 기록으로 정리",         goal:null},
+];
+function buildShelf(){
+  $("#shelf").innerHTML=TOOLS.map(t=>`
+    <button class="tool" data-id="${t.id}">
+      <div class="g">${t.stage}</div>
+      <div class="t">${t.t}</div>
+      <div class="d">${t.d}</div>
+    </button>`).join("");
+}
+
+const ISO = {
+  sadness:["느린 어쿠스틱(60~70BPM)으로 시작","중간 템포 시티팝","가사 없는 보사노바로 마무리"],
+  anger  :["드럼 중심의 강한 곡으로 한 번 비우기","리듬 유지한 채 템포만 낮추기","잔잔한 피아노로 착지"],
+  anxiety:["규칙적인 비트의 로파이","템포 그대로 두고 음역만 낮추기","현악 중심 앰비언트"],
+  calm   :["지금 템포 유지","가벼운 재즈 한 곡","좋아하는 노래 한 곡 더"],
+  joy    :["지금 기분을 밀어 주는 업템포","그 상태로 한 곡 더","마무리는 미드템포"],
+  surprise:["안정적인 4/4 비트","익숙한 플레이리스트","반복 청취했던 곡"],
+};
+const COLORS=[
+  {q:1,name:"딥 그린",hex:"#5B7A58",why:"올라간 각성을 내려놓게 하는 색. 시야 왼쪽 아래에 두세요."},
+  {q:0,name:"머스타드 옐로",hex:"#A9792A",why:"가라앉은 상태에 체온을 더하는 색. 책상 위 작은 소품으로."},
+  {q:2,name:"웜 테라코타",hex:"#B14A28",why:"무기력할 때 시선을 붙드는 색. 컵이나 노트 표지로."},
+  {q:3,name:"페이퍼 베이지",hex:"#E8E0CD",why:"지금의 고요함을 길게 끌고 갈 색. 조명 색온도를 낮춰 보세요."},
+];
+const FOODS={
+  high:["따뜻한 국물 요리 — 씹는 횟수를 늘리면 각성이 내려갑니다","미지근한 보리차 한 컵부터"],
+  low :["단백질이 있는 따뜻한 한 끼 — 체온이 올라가야 정서가도 따라옵니다","달지 않은 따뜻한 음료"],
+};
+
+function runTool(id){
+  const tool=TOOLS.find(t=>t.id===id); if(!tool) return;
+  if(!S.toolsUsed.includes(id)) S.toolsUsed.push(id);
+  if(id==="sigh"){ startBreath(); pushTimeline("호흡"); return; }
+
+  let cap=tool.t, body="";
+  const top=EMO[S.topIdx], q=quadOf(S.vSmooth,S.aSmooth);
+  if(id==="iso"){
+    const seq=ISO[top.id]||ISO.calm;
+    cap="ISO 원리 선곡 · "+top.short+" → 평온";
+    body="음악치료의 ISO 원리는 '지금 기분과 같은 음악에서 출발해 목표 기분으로 옮겨 간다'는 원칙입니다.\n\n"+
+         seq.map((s,i)=>`${i+1}단계  ${s}`).join("\n")+
+         `\n\n현재 각성도 ${S.aSmooth.toFixed(2)} → 목표 -0.40 부근`;
+  }else if(id==="color"){
+    const qi = (S.vSmooth>=0&&S.aSmooth>=0)?3:(S.vSmooth<0&&S.aSmooth>=0)?0:(S.vSmooth<0)?2:1;
+    const c=COLORS[qi];
+    cap="컬러 테라피";
+    body=`${c.name}  ${c.hex}\n\n${c.why}\n\n선택 근거 — 현재 사분면 ${q.t}, Valence ${S.vSmooth.toFixed(2)} / Arousal ${S.aSmooth.toFixed(2)}`;
+  }else if(id==="reap"){
+    cap="한 줄 다시 쓰기 · 인지 재평가";
+    body="같은 사건을 다른 문장으로 옮겨 적으면 정서가가 평균적으로 올라갑니다.\n\n"+
+         "① 사실만 적기   : 오늘 ______ 일이 있었다.\n"+
+         "② 해석 떼어내기 : 그때 나는 ______ 라고 생각했다.\n"+
+         "③ 다시 쓰기     : 다르게 보면 ______ 이기도 하다.\n\n"+
+         "세 번째 칸만 소리 내어 한 번 읽어 보세요.";
+  }else if(id==="poem"){
+    cap="즉석 시";
+    body=makePoem(top,S.vSmooth,S.aSmooth);
+  }else if(id==="food"){
+    cap="오늘 한 끼";
+    const arr = S.aSmooth>0.1? FOODS.high : FOODS.low;
+    body=arr.join("\n") + `\n\n(각성도 ${S.aSmooth.toFixed(2)} 기준)`;
+  }else if(id==="log"){
+    cap="교대 일지";
+    body=makeShiftLog();
+  }
+  $("#toolOut").style.display="block";
+  $("#toolOutCap").textContent=cap;
+  $("#toolOutBody").textContent=body;
+
+  // 시뮬레이션에서만 목표 정서로 서서히 이동시킨다.
+  // 웹캠 모드에서는 실제 표정이 바뀌어야 좌표가 움직이는 게 맞다고 봤다.
+  if(tool.goal && S.mode==="sim") setPreset(tool.goal);
+  pushTimeline(tool.t);
+  logRow("tool:"+id);
+}
+
+function makePoem(top,v,a){
+  const open={joy:"오늘은 가벼웠다",sadness:"오늘은 길었다",anger:"오늘은 날이 서 있었다",
+    surprise:"오늘은 갑자기였다",anxiety:"오늘은 자꾸 뒤를 봤다",calm:"오늘은 조용했다"}[top.id];
+  const mid = v<0 ? "웃는 얼굴을 몇 번이나 꺼내 썼다" : "별일 없이 지나간 자리가 넓었다";
+  const low = a>0 ? "아직 어깨가 내려오지 않았지만" : "이제 어깨가 조금 내려왔고";
+  return `${open}\n${mid}\n${low}\n그래도 지금은 퇴근하는 중이다`;
+}
+function makeShiftLog(){
+  const dur=Math.floor((Date.now()-S.t0)/1000);
+  const sai=S.turns?Math.round(S.incongruent/S.turns*100):0;
+  const first=S.firstV||{v:0,a:0};
+  return [
+    `근무일자 ${new Date().toLocaleDateString("ko-KR")}   세션 ${S.sid}`,
+    `기록시간 ${pad(Math.floor(dur/60))}분 ${pad(dur%60)}초   센서 ${S.mode==="cam"?"웹캠":"시뮬레이션"}`,
+    "",
+    `우세 정서   ${EMO[S.topIdx].ko} (${Math.round(S.probs[S.topIdx]*100)}%)`,
+    `정서 좌표   V ${first.v.toFixed(2)} → ${S.vSmooth.toFixed(2)}   A ${first.a.toFixed(2)} → ${S.aSmooth.toFixed(2)}`,
+    `표면연기    ${sai}%  (불일치 ${S.incongruent} / 발화 ${S.turns})`,
+    `사용 도구   ${S.toolsUsed.length? S.toolsUsed.map(i=>TOOLS.find(t=>t.id===i).t).join(", "):"없음"}`,
+    "",
+    "한 줄 메모  오늘 가장 오래 남은 장면은 ______ 이다.",
+  ].join("\n");
+}
+
+/* ---- 호흡 (생리적 한숨) ---- */
+let breathTimer=null;
+const BREATH=[
+  {ph:"짧게 들이쉬기",s:2,sc:1.22},{ph:"한 번 더 들이쉬기",s:1,sc:1.42},
+  {ph:"길게 내쉬기",s:6,sc:0.72},{ph:"잠깐 멈춤",s:2,sc:0.78},
+];
+function startBreath(){
+  $("#breathBox").classList.add("show");
+  let step=0,left=BREATH[0].s,cycle=0;
+  const tick=()=>{
+    const b=BREATH[step];
+    $("#breathPhase").textContent=b.ph;
+    $("#breathCount").textContent=`${left}초 · ${cycle+1}/4 회`;
+    $("#orb").style.transform=`scale(${b.sc})`;
+    left--;
+    if(left<0){
+      step++; if(step>=BREATH.length){ step=0; cycle++; if(cycle>=4){ stopBreath(true); return; } }
+      left=BREATH[step].s;
+    }
+  };
+  tick(); clearInterval(breathTimer); breathTimer=setInterval(tick,1000);
+}
+function stopBreath(done){
+  clearInterval(breathTimer); breathTimer=null;
+  $("#orb").style.transform="scale(1)";
+  if(done){
+    $("#breathPhase").textContent="완료";
+    $("#breathCount").textContent="각성도 변화를 아래 타임라인에서 확인해 보세요.";
+    if(S.mode==="sim") setPreset("calm");
+    pushTimeline("호흡완료");
+  }else{ $("#breathBox").classList.remove("show"); }
+}
+
+/* ============================================================
+   퇴근 도장
+   ============================================================ */
+function updateStampState(){
+  const ok = S.turns>=1 && S.toolsUsed.length>=1 && !S.stamped;
+  $("#btnStamp").disabled = !ok;
+  if(ok && $("#stampHd").dataset.r!=="1"){
+    $("#stampHd").dataset.r="1";
+    $("#stampHd").textContent="퇴근 준비가 됐습니다";
+    $("#stampBody").textContent="지금까지의 정서 변화를 계산해 도장을 찍습니다.";
+  }
+}
+function doStamp(){
+  const f=S.firstV||{v:0,a:0};
+  const dv=S.vSmooth-f.v, da=S.aSmooth-f.a;
+  const good = dv>0.05 || da<-0.05;
+  S.stamped=true;
+  $("#seal").classList.add("on");
+  $("#sealTime").textContent=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
+  $("#stampHd").textContent = good? "마음퇴근 완료" : "오늘은 절반만 퇴근했습니다";
+  $("#stampBody").textContent = good
+    ? "세션 동안 정서가가 올라갔거나 각성이 내려갔습니다. 이 상태를 기억해 두세요."
+    : "수치상 큰 변화는 없었습니다. 변화가 없는 날도 있습니다. 기록이 남았다는 것만으로 충분합니다.";
+  const sgn=(n)=>(n>=0?"+":"")+n.toFixed(2);
+  $("#stampDelta").innerHTML=
+    `ΔValence <b class="${dv>=0?"up":"dn"}">${sgn(dv)}</b> &nbsp;·&nbsp; `+
+    `ΔArousal <b class="${da<=0?"up":"dn"}">${sgn(da)}</b> &nbsp;·&nbsp; `+
+    `SAI <b>${S.turns?Math.round(S.incongruent/S.turns*100):0}%</b> &nbsp;·&nbsp; `+
+    `도구 <b>${S.toolsUsed.length}종</b>`;
+  $("#btnStamp").disabled=true;
+  pushTimeline("퇴근");
+}
+
+/* ============================================================
+   CSV 로그
+   ============================================================ */
+S.csv=[];
+function logRow(evt){
+  const q=quadOf(S.vSmooth,S.aSmooth);
+  S.csv.push({
+    ts:new Date().toISOString(), sid:S.sid, mode:S.mode, event:evt||"tick",
+    calibrated:S.calibrated?1:0,
+    ...Object.fromEntries(EMO.map((e,i)=>["p_"+e.id, r2(S.probs[i]||0)])),
+    valence:r2(S.vSmooth), arousal:r2(S.aSmooth), quadrant:q.t,
+    text_valence:r2(S.textV), incongruent:S.isIncong?1:0, gap:r2(S.lastGap),
+    sai:S.turns?r2(S.incongruent/S.turns):0,
+    ...Object.fromEntries(SHOW_BS.map(k=>["bs_"+k, r2((S.calibrated?deltaBS(S.bsRaw,S.bsBase):S.bsRaw)[k]||0)])),
+  });
+  if(S.csv.length>5000) S.csv.shift();
+}
+function downloadCsv(){
+  if(!S.csv.length){ alert("아직 기록이 없습니다. 판독을 먼저 시작해 주세요."); return; }
+  const cols=Object.keys(S.csv[0]);
+  const body=S.csv.map(r=>cols.map(c=>`"${String(r[c]).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob=new Blob(["﻿"+cols.join(",")+"\n"+body],{type:"text/csv;charset=utf-8"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download=`mindclockout_${S.sid}.csv`; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+}
+
+/* ============================================================
+   이벤트 결선 / 초기화
+   ============================================================ */
+function setPreset(id){
+  S.preset = (S.preset===id)? null : id;
+  $$("#presets .preset").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.id===S.preset)));
+}
+function buildPresets(){
+  $("#presets").innerHTML = EMO.map(e=>
+    `<button class="preset" data-id="${e.id}" aria-pressed="false">${e.ko}</button>`).join("");
+}
+const QUICKS=[
+  "오늘 손님한테 한 소리 들었는데 그냥 웃었어요",
+  "나 완전 괜찮아, 아무렇지도 않아",
+  "요즘 계속 지치고 아무 의욕이 없어요",
+  "별일 없었고 오늘은 좀 편했어요",
+];
+function buildQuick(){
+  $("#quick").innerHTML=QUICKS.map(q=>`<button type="button">${q}</button>`).join("");
+}
+
+function wire(){
+  $("#btnCam").addEventListener("click",startCam);
+  $("#btnSim").addEventListener("click",startSim);
+  $("#btnCal").addEventListener("click",beginCalibration);
+  $("#btnMesh").addEventListener("click",e=>{
+    S.showMesh=!S.showMesh; e.target.textContent=S.showMesh?"메쉬 표시":"메쉬 숨김";
+  });
+  $("#presets").addEventListener("click",e=>{
+    const b=e.target.closest(".preset"); if(!b) return;
+    setPreset(b.dataset.id); renderPromptView(); logRow("preset:"+b.dataset.id);
+  });
+  $("#shelf").addEventListener("click",e=>{
+    const b=e.target.closest(".tool"); if(!b) return; runTool(b.dataset.id);
+  });
+  $("#quick").addEventListener("click",e=>{
+    if(e.target.tagName!=="BUTTON") return;
+    $("#sayInput").value=e.target.textContent; $("#sayInput").focus();
+  });
+  $("#sayForm").addEventListener("submit",e=>{
+    e.preventDefault();
+    const v=$("#sayInput").value; $("#sayInput").value=""; send(v);
+  });
+  $("#btnClear").addEventListener("click",()=>{ $("#log").innerHTML=""; S.msgs=[]; greet(); });
+  $("#btnBreathStop").addEventListener("click",()=>stopBreath(false));
+  $("#btnStamp").addEventListener("click",doStamp);
+  $("#btnCsv").addEventListener("click",downloadCsv);
+  $("#btnReset").addEventListener("click",()=>{
+    S.tl=[];S.marks=[];S.t0=Date.now();S.firstV=null;S.stamped=false;
+    $("#seal").classList.remove("on"); $("#stampDelta").innerHTML="";
+    drawTimeline(); updateStampState();
+  });
+  $("#btnIncong").addEventListener("click",()=>{
+    if(!S.running) startSim();
+    setPreset("sadness");
+    // 표정이 바뀔 시간을 주고 나서 보낸다
+    setTimeout(()=>send("나 완전 괜찮아, 아무렇지도 않아"),1400);
+  });
+  $("#btnKeySave").addEventListener("click",()=>{
+    const v=$("#apikey").value.trim();
+    if(!v){ alert("키를 입력해 주세요."); return; }
+    try{ localStorage.setItem(KEY_STORE,v); }catch(e){}
+    refreshKeyChip(); $("#apikey").value="";
+  });
+  $("#btnKeyClear").addEventListener("click",()=>{
+    try{ localStorage.removeItem(KEY_STORE); }catch(e){}
+    refreshKeyChip();
+  });
+  window.addEventListener("resize",()=>{ drawTimeline(); });
+}
+function refreshKeyChip(){
+  const has=!!getKey();
+  const c=$("#chipApi");
+  c.textContent = has? "Gemini 2.5 Flash 연결됨" : "API 미연결 · 내장 규칙엔진";
+  c.className="chip "+(has?"on":"off");
+  $("#chipModel").textContent = has? MODEL : "rule-engine";
+}
+function greet(){
+  addMsg("ai","퇴근하셨나요. 오늘 어떤 하루였는지 편하게 적어 주세요.\n"+
+              "표정이 같이 읽히니까 말로 다 설명하지 않으셔도 됩니다.");
+}
+
+function init(){
+  buildBars(); buildPresets(); buildQuick(); buildShelf();
+  wire(); refreshKeyChip(); greet();
+  renderPromptView(); paintSAI(); drawPlane(); drawTimeline(); paintReadouts();
+  setInterval(()=>{ if(S.running){ renderPromptView(); logRow("tick"); } },3000);
+  setInterval(()=>{ if(S.running) pushTimeline(null); },2000);
+  console.log("[마음퇴근] v1.4 초기화 완료 · session",S.sid);
+}
+document.addEventListener("DOMContentLoaded",init);
+</script>
+</body>
+</html>
